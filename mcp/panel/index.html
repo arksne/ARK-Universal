@@ -122,7 +122,8 @@
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
-  let token = localStorage.getItem('upcm_token') || '';
+  let token = '';
+  localStorage.removeItem('upcm_token');
   let timer = null;
 
   $('token').value = token;
@@ -202,7 +203,7 @@
 
   $('saveToken').onclick = () => {
     token = $('token').value.trim();
-    localStorage.setItem('upcm_token', token);
+    // Owner token is kept in memory only.
     refresh(); startTimer();
   };
   $('token').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('saveToken').click(); });
@@ -211,7 +212,7 @@
     if (!confirm('Перевыпустить токен? Старый перестанет работать для панели и прямых Bearer-клиентов (OAuth-токены продолжат работать).')) return;
     try {
       const r = await api('/api/token/rotate', { method: 'POST', body: '{}' });
-      token = r.token; $('token').value = token; localStorage.setItem('upcm_token', token);
+      token = r.token; $('token').value = token; // Owner token is kept in memory only.
       alert('Новый токен:\\n' + r.token + '\\n\\nСохраните его: он больше не будет показан.');
       refresh();
     } catch (e) { alert('Ошибка: ' + e.message); }

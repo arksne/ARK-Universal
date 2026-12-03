@@ -70,7 +70,7 @@ export function register(registry, ctx) {
   });
 
   tools.push({
-    name: 'cancel_task', group: 'tasks', description: 'Cancel a running task (kills its process tree).', annotations: { readOnlyHint: false, destructiveHint: true },
+    name: 'cancel_task', group: 'tasks', description: 'Request cancellation through the Windows Job Object supervisor; confirmation requires zero active job processes.', annotations: { readOnlyHint: false, destructiveHint: true },
     inputSchema: S({ task_id: P.string('Task id') }, ['task_id']),
     handler: async (args) => ok(await ctx.tasks.cancel(args.task_id)),
   });
@@ -93,7 +93,7 @@ export function register(registry, ctx) {
     handler: async (args) => {
       const meta = ctx.tasks.refresh(args.task_id);
       if (!meta) throw err('TASK_NOT_FOUND', `Unknown task: ${args.task_id}`);
-      if (['running', 'starting', 'paused'].includes(meta.status)) throw err('TASK_RUNNING', 'Task is still running');
+      if (!['completed','failed','canceled'].includes(meta.status) || meta.receipt_verified!==true) throw err('TASK_RUNNING','Task lacks confirmed terminal receipt; cannot retry safely');
       const cmd = meta.command;
       const cmdFile = await import('node:fs');
       const path = await import('node:path');
@@ -122,12 +122,12 @@ export function register(registry, ctx) {
 
   tools.push({
     name: 'cleanup_task', group: 'tasks', description: 'Delete a finished task and its logs.', annotations: { readOnlyHint: false, destructiveHint: true },
-    inputSchema: S({ task_id: P.string('Task id'), force: P.boolean('Remove even if running (dangerous)') }, ['task_id']),
+    inputSchema: S({ task_id: P.string('Task id'), force: P.boolean('Legacy flag; cannot remove running or uncertain tasks') }, ['task_id']),
     handler: async (args) => ok(ctx.tasks.cleanup(args.task_id, { force: !!args.force })),
   });
 
   tools.push({
-    name: 'emergency_stop', group: 'control', description: 'STOP ALL: activate the kill switch, cancel every task, close terminals and the browser.', annotations: { readOnlyHint: false, destructiveHint: true },
+    name: 'emergency_stop', group: 'control', description: 'Activate the kill switch and request task cancellation; report unconfirmed processes. Legacy or unconfirmed tasks and other backends remain outside this guarantee.', annotations: { readOnlyHint: false, destructiveHint: true },
     inputSchema: S(),
     handler: async () => {
       if (ctx.stopAll) return ok(await ctx.stopAll());
@@ -136,7 +136,7 @@ export function register(registry, ctx) {
       const terminals = ctx.terminals.closeAll();
       let browser = null;
       if (ctx.browser) { try { browser = await ctx.browser.close(); } catch { browser = { closed: false }; } }
-      return ok({ stop_active: true, killed_tasks: killedTasks, terminals, browser });
+      return ok({ stop_active: true, killed_tasks: killedTasks, terminals, browser, all_processes_confirmed_stopped:false, scope:'Managed Windows jobs drain their process groups; orphaned tasks, other backends and external processes are not globally confirmed stopped' });
     },
   });
 

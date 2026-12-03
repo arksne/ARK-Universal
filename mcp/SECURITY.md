@@ -1,72 +1,38 @@
-# Universal PC MCP — Security
+# ARK Universal — security and trust boundary (0.1 alpha)
 
-Модель угроз: сервер даёт удалённому MCP-клиенту выполнение кода и доступ к файлам на этой машине. Владелец — доверенная сторона; клиент (ChatGPT или другой MCP-клиент) — потенциально ошибающаяся сторона, а сеть/туннель — потенциально враждебная.
+## Supported deployment and owner trust
 
-## 1. Аутентификация и авторизация
+ARK runs code under the Windows account that starts it. It is a privileged automation framework, not a multi-tenant service, security sandbox, or malware analysis environment. Use a separate limited account or VM where appropriate. Do not run elevated, expose the raw port, or authorize untrusted clients. Do not send secrets in commands or job manifests.
 
-| Канал | Механизм |
-|---|---|
-| Панель `/panel`, `/api/*` | статический токен из `secrets\token.txt` (48 hex-символов, CSPRNG), заголовок `x-upcm-token` / `Authorization: Bearer` / `?token=` |
-| `/mcp` (локальные клиенты) | тот же Bearer-токен, сравнение `crypto.timingSafeEqual` |
-| `/mcp` (ChatGPT / OAuth-клиенты) | OAuth 2.1: Dynamic Client Registration (`/oauth/register`), Authorization Code + PKCE S256, access token 1 ч, refresh token 30 дней |
-| OAuth consent | требует **токен владельца**; страница выдаётся только для зарегистрированного `client_id` и точного `redirect_uri`; `redirect_uri` — только HTTPS или localhost |
-| Утечка/отзыв | перевыпуск статического токена (панель, `/api/token/rotate`); OAuth-токены — удалить `state/oauth.json` при остановленном сервере |
+The active source defaults to stdio; HTTP requires explicit selection and binds only 127.0.0.1 or ::1. Unauthenticated HTTP is rejected, even on loopback. A local stdio client and the static owner bearer token are trusted owner-level access. They can use arbitrary command tools, subject to tool-specific checks. The owner token is not a limited OAuth credential.
 
-- Сервер слушает **127.0.0.1** по умолчанию. Публичного незащищённого терминала нет: любой запрос к `/mcp` без валидного токена получает `401` и `WWW-Authenticate` с метаданными ресурса.
-- На страницу согласия — лимит 20 попыток в минуту с одного IP.
-- Токены и секреты не пишутся в журнал (редактирование ключей `token|password|secret|key|authorization|cookie|credential`).
-- `auth.mode: "none"` допустим только за доверенным туннелем; по умолчанию `bearer`.
+For HTTP, the canonical origin is the bound loopback origin unless config.auth.publicBaseUrl explicitly specifies a canonical HTTPS origin. Forwarded headers cannot set issuer/resource. Host and Origin must match the canonical or bound local origin. A TLS reverse proxy must preserve a permitted Host; external proxy setup is not covered by this pass. Do not use a public tunnel as a substitute for an isolation boundary.
 
-## 2. Файловая песочница
+## OAuth and administrative authority
 
-- Все пути проходят через `Security.resolve()`: раскрытие `~`/`%VAR%`, `path.resolve`, **realpath ближайшего существующего предка** — это закрывает выход через symlink, junction и `..`.
-- Разрешены только пути внутри `roots`; всё остальное — `PATH_OUTSIDE_ROOTS`.
-- `denyReadPaths` (по умолчанию `.ssh`, `.aws`, `.gnupg`, `.git-credentials`, профили Claude/Chrome/Mozilla, собственный `secrets/`) — запрет на чтение и запись.
-- `protectedWritePaths` (Windows, Program Files, ProgramData, AppData\Roaming\Microsoft …) — запись запрещена, пока не выставлен `allowSystemWrite: true`.
-- Windows device paths (`\\?\`, `\\.\`) отклоняются. Имена с NUL-байтами не принимаются.
-- Перед перезаписью/удалением/патчем создаётся бэкап в `state/backups` (манифест + sha256), если `autoBackup` включён.
+The default OAuth profile allows only ark_runtime_capabilities. config.auth.oauthAllowedTools may contain explicitly chosen tool names. An operator can set config.auth.oauthFullAccess=true locally only after accepting owner-equivalent execution risk. An allowed tool may delegate to other operations or run code: an allowlist is not transitive capability isolation. Never allow a general runner, arbitrary shell, router, or code execution tool for an untrusted principal.
 
-## 3. Аудит и восстановление
+OAuth uses exact registered redirect URIs, S256 PKCE, mandatory client and redirect matching, canonical resource and mcp scope binding, expiring single-use codes, one-hour access and 30-day refresh lifetime, and rotating refresh tokens. The old access credential is revoked when refreshed. Omitted resource/scope are bound to this server's canonical resource and mcp scope. Tokens and codes are persisted as SHA-256 digests, not plaintext. The local state directory is still a trusted store; its Windows ACL and concurrent-writer integrity have not been certified.
 
-- `state/audit.jsonl`: время, PID, инструмент, аргументы (секреты вырезаны), ok/error_code, длительность. Ротация по 8 МБ, хранится 3 архива.
-- `list_backups` / `restore_backup` — восстановление файлов и папок.
-- Фоновые задачи пишут stdout/stderr в `state/tasks/<id>/`; `get_task_logs` и `collect_debug_artifacts` доступны после рестарта сервера.
+The new OAuth state format preserves registrations but invalidates old grants on migration or canonical resource change. Clients must reauthorize after a future deployment. Owner token rotation revokes OAuth grants and closes sessions. This does not terminate already-started tasks. A session ID is bound to its original credential; refresh requires a new session.
 
-## 4. Kill switch и аварийная остановка
+OAuth cannot access owner panel APIs, change roots, rotate the owner token, or clear the panel stop switch. The panel accepts only an owner header; query-string tokens are rejected. The new panel keeps the owner token in page memory, not persistent browser storage. Public /health exposes only a minimal status. Auth request size, registration, pending grants and session counts have basic limits. Not a complete rate-limit/DoS review or independent OAuth conformance certification.
 
-- Файл `state/STOP` блокирует все инструменты, кроме health/status/logs/задач/снятия STOP.
-- `emergency_stop` (инструмент) и **STOP ALL** (панель): включают STOP, убивают деревья процессов всех задач, закрывают терминалы, браузер и соединения роутера.
-- `scripts\stop.ps1` останавливает только сервер — отсоединённые задачи остаются, как требует спецификация. Для полной остановки используйте STOP ALL.
-- Снять блокировку: `clear_emergency_stop` или кнопка «Снять STOP».
+## Filesystem checks
 
-## 5. Привилегии и системная защита
+Direct file tools check canonical and lexical paths against roots, deny paths and protected write paths; internal configuration, secrets and state are denied. Ambiguous Windows device paths, alternate data streams and hardlinked files are refused. Recursive list/search/tree operations skip protected and linked entries. Copy/move/delete/backup use bounded tree preflight; protected descendants and overlapping copy/move destinations are rejected. Archives created through archive_files also preflight sources. Backups must complete with a receipt before mutation when enabled; failure blocks mutation. Application checks are subject to TOCTOU, case-sensitive Windows directories, reparse-point variation and unreviewed indirect access paths. Existing archive extraction, patch grammar, backup restore provenance, arbitrary execution, debug, external MCP and app adapters require more review.
 
-- Сервер **не запрашивает UAC**, не создаёт службы и задачи планировщика с повышением, не отключает антивирус/брандмауэр, не устанавливает скрытых обработчиков.
-- Запуск — только от текущего пользователя. Если исходная консоль была административной, сервер унаследует эти права; для штатной работы запускайте из обычной сессии.
-- Команды и приложения запускаются с правами пользователя; `run_*` не используют `runas`/`Start-Process -Verb RunAs`.
+## Audit and emergency control
 
-## 6. Браузер
+New audit entries contain only tool, timestamp, PID, outcome, error code and duration, not arbitrary argument contents. The audit API projects old entries to metadata. Old files are not erased or sanitized on disk. Task manifests, command logs, backups and application data can still contain sensitive content. Do not supply secrets there; ACLs, quotas and retention require further work.
 
-- Playwright использует **отдельный профиль** `state/browser-profile`, не профиль владельца. Пароли, cookies и токены личного профиля недоступны.
-- Автоматизация выполняется в Chromium Playwright; скачивания складываются в `state/artifacts`.
+Managed Windows TaskManager jobs use Job Objects to contain descendant processes and confirm cancellation by kernel active-process count. Pause/resume is direct-child only. Other backends and orphaned tasks are not globally confirmed stopped. Owner emergency stop is a cooperative application gate, not a Windows-wide shutdown or revocation of all prior side effects.
 
-## 7. Секреты в git
+## Incident response and release status
 
-- Перед `git_commit` и `git_push` сканируются staged diff и последний коммит: AWS/OpenAI/GitHub/Slack/Google ключи, приватные ключи, `password=…`, `token=…`. При совпадении операция отклоняется (`SECRETS_DETECTED`).
-- Пуш можно полностью запретить: `git.allowPush: false`.
+Use owner emergency stop, isolate the machine/network when necessary, revoke credentials, inspect task status and logs locally, recover verified backups, and investigate external processes separately. Do not assume all tasks stopped simply because the server stopped. The historical installed MCP is independent of this checkout. No public deployment or live connector migration is included in audit pass 06. No independent security audit, full filesystem sandbox, or stable release certification is claimed. See docs/audit/PASS-06.md for the reproducible tests and remaining work.
+## Pass 07 — local changes
+Limited OAuth profiles now accept only code-reviewed oauthSafe tools. External MCP disabled by default; Claude discovery separately opt-in. Backup v2 verifies complete inventories; old unverified payloads are refused. Restore saves prior target; patch stages text-only hunks, archive extraction requires new destination. Native managed jobs default to 4 GiB commit, 32 processes, 75% CPU hard cap, 30 minutes and 8 MiB per log stream; 4 active/unconfirmed tasks per manager. CPU cap readback tested, actual workload utilization not benchmarked. New state/secrets directories use verified ACL current user + SYSTEM. Existing ACLs and historical backup/task state require explicit migration. Per-job limits are not global quotas, and this is not an OS sandbox. See docs/audit/PASS-07.md.
 
-## 8. Ограничения и остаточные риски
-
-- Владение статическим токеном = полный контроль над разрешёнными областями. Храните `secrets\token.txt` как пароль.
-- Локальный malware с правами пользователя может читать состояние сервера; это вне модели угроз.
-- ChatGPT и туннель — внешние компоненты: их доступность и политика хранения данных регулируются OpenAI. Сервер отправляет наружу только результаты инструментов, которые запрашивает клиент.
-- Отладчик подключается по CDP к Node-процессам на localhost; это не даёт прав, которых нет у пользователя, но останавливает целевой процесс по брейкпоинтам.
-- Полное шифрование канала обеспечивается HTTPS-терминатором (туннель/реверс-прокси). Прямой HTTP-порт слушает только loopback.
-
-## 9. Реагирование на инцидент
-
-1. **STOP ALL** в панели (или `scripts\stop.ps1` + `emergency_stop` при доступном клиенте).
-2. Перевыпустить токен; при необходимости остановить сервер и удалить `state\oauth.json` и записи клиентов.
-3. Проверить `state\audit.jsonl` (панель, «Журнал») и `state\tasks`.
-4. Восстановить изменённые файлы из `state\backups`.
-5. Отозвать туннель/коннектор в ChatGPT и удалить автозапуск (`uninstall.ps1`).
+## Pass 08 — indirect access and artifacts
+Crash input obeys project path policy and bounded reads. Inspector attachment requires debug.enabled=true and loopback. Remote Git requires git.allowRemote=true; push also git.allowPush=true. Restore requires explicit literal files and backups; bulk restore currently refused. Artifact payload uses .payload.ext separate from receipt, bounded 32 MiB and digest-verified on read; historical layout requires migration. Existing state untouched. Git hooks/filters, persistent terminal, other execution backends, untrusted repository isolation, aggregate quotas and concurrency remain open.

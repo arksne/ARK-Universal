@@ -10,14 +10,16 @@ def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 out=safe(j['report']);src=Path(bpy.data.filepath);h=sha(src)
 if out.exists():raise ValueError('new report')
 rows=[]
+names=[s['name'] for s in j['objects']]
+if not names or len(names)!=len(set(names)):raise ValueError('unique nonempty object inventory required')
 for spec in j['objects']:
  o=bpy.data.objects.get(spec['name'])
  if not o or o.type!='MESH':rows.append({'name':spec['name'],'pass':False,'issue':'missing mesh'});continue
  m=o.data;bm=bmesh.new();bm.from_mesh(m)
  b=sum(e.is_boundary for e in bm.edges);nm=sum(not e.is_manifold and not e.is_boundary for e in bm.edges);deg=sum(f.calc_area()<1e-12 for f in bm.faces);bm.free()
  uv=list(m.uv_layers.keys());mats=[x.name if x else None for x in m.materials]
- ok=nm==0 and deg==0 and (b==0 if spec.get('closed') else b<=spec.get('max_boundary',100000)) and set(spec.get('uv',[]))<=set(uv) and set(spec.get('materials',[]))<=set(mats)
- rows.append({'name':o.name,'pass':ok,'boundary_edges':b,'nonmanifold_nonboundary':nm,'degenerate':deg,'uv':uv,'materials':mats,'vertices':len(m.vertices)})
+ ok=len(m.vertices)>0 and len(m.polygons)>0 and nm==0 and deg==0 and (b==0 if spec.get('closed') else b<=spec.get('max_boundary',100000)) and set(spec.get('uv',[]))<=set(uv) and set(spec.get('materials',[]))<=set(mats)
+ rows.append({'name':o.name,'pass':ok,'boundary_edges':b,'nonmanifold_nonboundary':nm,'degenerate':deg,'uv':uv,'materials':mats,'vertices':len(m.vertices),'faces':len(m.polygons)})
 images=[]
 for im in bpy.data.images:
  if im.size[0] and im.size[1]:

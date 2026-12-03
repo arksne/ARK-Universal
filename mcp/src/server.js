@@ -45,7 +45,7 @@ const STOP_ALLOWED = new Set(['health_check', 'server_status', 'list_capabilitie
 export function buildContext({ transport = 'http' } = {}) {
   const security = new Security();
   const config = security.config;
-  const tasks = new TaskManager({ security, maxOutputBytes: Number(config.maxOutputBytes) || 200000 });
+  const tasks = new TaskManager({ security, maxOutputBytes: Number(config.maxOutputBytes) || 200000,maxLogBytes:config.maxTaskLogBytes??8*1024*1024,maxRuntimeMs:config.maxTaskRuntimeMs??30*60*1000,maxActiveTasks:config.maxActiveTasks??4,maxJobMemoryBytes:config.maxJobMemoryBytes??4*1024**3,maxJobProcesses:config.maxJobProcesses??32,maxJobCpuRate:config.maxJobCpuRate??7500 });
   const terminals = new TerminalManager({ security });
   const backups = new Backups(security);
   const artifacts = new ArtifactManager();
@@ -65,7 +65,7 @@ export function buildContext({ transport = 'http' } = {}) {
     if (ctx.browser) { try { browser = await ctx.browser.close(); } catch { browser = { closed: false }; } }
     let router = null;
     if (ctx.router) { try { ctx.router.closeAll(); router = { closed: true }; } catch { router = { closed: false }; } }
-    return { stop_active: true, killed_tasks: killedTasks, terminals: terminalResult, browser, router };
+    return { stop_active: true, killed_tasks: killedTasks, terminals: terminalResult, browser, router, all_processes_confirmed_stopped:false, scope:'Managed Windows jobs drain their process groups; orphaned tasks, other backends and external processes are not globally confirmed stopped' };
   };
   ctx.skillsEngine = new SkillEngine({ config, security });
   ctx.skillRouter = new SkillRouter(ctx.skillsEngine, config);
@@ -83,16 +83,20 @@ export function buildContext({ transport = 'http' } = {}) {
   return { ctx, registry };
 }
 
-export function createMcpServer(registry, ctx) {
+export function createMcpServer(registry, ctx,{allowedTools=null}={}) {
   const server = new Server(
     { name: 'Universal PC MCP', version: VERSION },
     { capabilities: { tools: {} }, instructions: INSTRUCTIONS },
   );
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: registry.list() }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: registry.list().filter(t=>!allowedTools||allowedTools.has(t.name)) }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args } = request.params || {};
+    if(allowedTools&&!allowedTools.has(name)){
+      const env=fail('TOOL_FORBIDDEN','Tool is not allowed by the OAuth profile');
+      return {content:[{type:'text',text:JSON.stringify(env)}],structuredContent:env,isError:true};
+    }
     if (ctx.security.stopped() && !STOP_ALLOWED.has(name)) {
       const env = fail('STOP_ACTIVE', 'Emergency stop is active. Call clear_emergency_stop to resume.');
       return {

@@ -1,0 +1,5 @@
+# Transitive pins from the independently installed Windows Python 3.12 core environment.
+imageio==2.38.2
+tifffile==2026.11.26
+packaging==26.4
+lazy-loader==0.6

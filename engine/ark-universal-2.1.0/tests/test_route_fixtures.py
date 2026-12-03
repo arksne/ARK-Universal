@@ -1,0 +1,96 @@
+"""Semantic fixtures executed through the active dispatcher, not direct legacy imports."""
+import sys,tempfile,unittest,math,json,hashlib
+from pathlib import Path
+import numpy as np,cv2,trimesh
+ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'runtime'))
+import ark_v20 as a
+class RouteFixtures(unittest.TestCase):
+ def setUp(self):
+  self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name);self.seq=0
+ def run_op(self,op,args,expected=True):
+  self.seq+=1;name=f'report{self.seq}.json'
+  r=a.run({'operation':op,'args':args,'output':name},self.root)
+  self.assertIs(r['pass'],expected)
+  self.assertEqual(json.loads((self.root/name).read_text()),r)
+  return r
+ def images(self):
+  x=np.zeros((64,64,4),np.uint8);x[16:48,16:48]=[10,100,230,255];y=x.copy();y[16:48,16:48,:3]=[230,20,10]
+  for n,z in [('ref.png',x),('bad.png',y),('same.png',x)]:self.assertTrue(cv2.imwrite(str(self.root/n),z))
+ def test_actuator_qa(self):
+  args=dict(base=[[0,0,0]],target=[[1,0,0]],endpoint=[[1,0,0]])
+  self.assertEqual(self.run_op('actuator_qa',args)['max_endpoint_error_m'],0)
+  self.run_op('actuator_qa',{**args,'endpoint':[[1,.1,0]]},False)
+ def test_rolling_qa(self):
+  args=dict(distance=[0,1],angle_rad=[0,2],radius=.5)
+  self.assertEqual(self.run_op('rolling_qa',args)['max_slip_m'],0)
+  self.run_op('rolling_qa',{**args,'angle_rad':[0,1]},False)
+ def test_budget_v4(self):
+  self.run_op('budget_v4',dict(name='game',triangles=100,texture_px=1024,materials=2))
+  self.run_op('budget_v4',dict(name='game',triangles=150001,texture_px=1024,materials=2),False)
+ def test_profile_v4(self):
+  r=self.run_op('profile_v4',{'name':'game'});self.assertEqual(r['max_triangles'],150000)
+  with self.assertRaises(ValueError):self.run_op('profile_v4',{'name':'invalid'})
+ def test_material_recipe(self):
+  args=dict(kind='glass',metallic=0,roughness=.1,coat=0,transmission=1,micro_bump_m=0)
+  self.run_op('material_recipe',args);self.run_op('material_recipe',{**args,'metallic':1},False)
+ def test_semantic_graph(self):
+  node={'id':'body','level':1,'kind':'body','source':'designed','objects':['Body']}
+  self.run_op('semantic_graph',dict(nodes=[node],present=['Body']))
+  self.run_op('semantic_graph',dict(nodes=[node],present=[]),False)
+ def test_version_compare(self):
+  args=dict(baseline={'shape':.8},candidate={'shape':.9},gates={'mesh':True},required=['mesh'],metrics=['shape'])
+  self.run_op('version_compare',args);self.run_op('version_compare',{**args,'gates':{'mesh':False}},False)
+ def test_adaptive_allocate(self):
+  parts=[dict(id='part',base=100,pixels=100,importance=1,required=True,levels=[50,100])]
+  self.assertEqual(self.run_op('adaptive_allocate',dict(parts=parts,budget=150))['used'],150)
+  self.run_op('adaptive_allocate',dict(parts=parts,budget=99),False)
+ def test_collision_candidates(self):
+  bounds=[dict(id='a',lo=[0,0,0],hi=[1,1,1]),dict(id='b',lo=[.5,0,0],hi=[2,1,1])]
+  r=self.run_op('collision_candidates',dict(bounds=bounds));self.assertEqual(r['pairs'],[['a','b']]);self.assertTrue(r['complete'])
+  self.run_op('collision_candidates',dict(bounds=bounds+[dict(id='c',lo=[0,0,0],hi=[1,1,1])],max_pairs=1),False)
+  with self.assertRaises(ValueError):self.run_op('collision_candidates',dict(bounds=[{**bounds[0],'lo':[2,0,0]}]))
+ def test_uv_triangle_audit(self):
+  self.run_op('uv_triangle_audit',dict(triangles=[[[0,0],[1,0],[0,1]]]))
+  self.run_op('uv_triangle_audit',dict(triangles=[[[0,0],[1,0],[2,0]]]),False)
+ def test_repair_queue_and_review_views(self):
+  f=lambda id,severity:dict(id=id,severity=severity,area='mesh',observation='fixture',action='inspect')
+  x=[f('b','minor'),f('a','critical')]
+  self.assertEqual(self.run_op('repair_queue',dict(findings=x))['repairs'][0]['id'],'a')
+  with self.assertRaises(ValueError):self.run_op('repair_queue',dict(findings=x+x))
+  self.run_op('review_views',dict(required=['front'],views=[dict(view='front',reviewed=True,observations=[f('note','info')])]))
+  self.run_op('review_views',dict(required=['front'],views=[]),False)
+ def test_research_plan(self):
+  self.assertEqual(self.run_op('research_plan',dict(question='fixture question',depth='R5'))['experiment_budget'],6)
+  with self.assertRaises(ValueError):self.run_op('research_plan',dict(question='',depth='R5'))
+ def test_resource_snapshot(self):
+  r=self.run_op('resource_snapshot',{});self.assertGreater(r['ram_total_bytes'],0);self.assertGreater(r['cpu_logical'],0)
+ def test_verify_receipt(self):
+  p=self.root/'bytes.txt';p.write_bytes(b'original')
+  args=dict(hashes={'bytes.txt':hashlib.sha256(b'original').hexdigest()})
+  self.run_op('verify_receipt',args);p.write_bytes(b'changed');self.run_op('verify_receipt',args,False)
+ def test_appearance_compare(self):
+  self.images();self.assertAlmostEqual(self.run_op('appearance_compare',dict(reference='ref.png',candidate='same.png'))['iou'],1)
+  self.run_op('appearance_compare',dict(reference='ref.png',candidate='bad.png'),False)
+ def test_compare_rgb(self):
+  self.images();args=dict(reference='ref.png',candidate='same.png',regions=[dict(id='center',rect=[16,16,32,32],fire=True)])
+  self.run_op('compare_rgb',args);self.run_op('compare_rgb',{**args,'candidate':'bad.png'},False)
+ def test_render_mask(self):
+  self.images();r=self.run_op('render_mask',dict(source='ref.png',mask_output='mask.png'))
+  self.assertEqual(r['coverage'],.25);self.assertEqual(int(np.count_nonzero(cv2.imread(str(self.root/'mask.png'),0))),1024)
+  with self.assertRaises(ValueError):self.run_op('render_mask',dict(source='ref.png',mask_output='mask2.png',alpha_threshold=0))
+ def test_sculpt_strokes(self):
+  args=dict(vertices=[[0,0,0],[.1,0,0],[0,.1,0]],normals=[[0,0,1]]*3,edges=[[0,1],[1,2],[2,0]],strokes=[dict(brush='clay',radius=.05,strength=.01,path=[[0,0,0]])])
+  r=self.run_op('sculpt_strokes',args);self.assertAlmostEqual(r['vertices'][0][2],.01)
+  with self.assertRaises(ValueError):self.run_op('sculpt_strokes',{**args,'max_displacement':.001})
+ def test_reference_segment(self):
+  self.images()
+  r=self.run_op('reference_segment',dict(source='ref.png',rect=[12,12,40,40],mask_output='seg.png'))
+  self.assertAlmostEqual(r['coverage'],.25,delta=.03)
+  with self.assertRaises(ValueError):self.run_op('reference_segment',dict(source='ref.png',rect=[0,0,64,64],mask_output='badseg.png'))
+ def test_surface_distance(self):
+  m=trimesh.creation.box();m.export(self.root/'a.ply');m.export(self.root/'b.ply')
+  # sampling-based nearest-surface distance, not point-to-point identity.
+  self.run_op('surface_distance',dict(reference='a.ply',candidate='b.ply',count=500,tolerance=.3))
+  m.apply_translation([10,0,0]);m.export(self.root/'c.ply')
+  self.run_op('surface_distance',dict(reference='a.ply',candidate='c.ply',count=500,tolerance=.3),False)
+if __name__=='__main__':unittest.main()

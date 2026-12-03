@@ -3,14 +3,21 @@ $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
 if(!$SkipPython){
  if(!(Test-Path "$root\.venv\Scripts\python.exe")){py -3.12 -m venv "$root\.venv";if($LASTEXITCODE){throw 'venv failed'}}
- & "$root\.venv\Scripts\python.exe" -m pip install -r "$root\requirements-core.txt"
+ & "$root\.venv\Scripts\python.exe" -m pip install -r "$root\requirements-core.txt" -c "$root\requirements-core-constraints.txt"
  if($LASTEXITCODE){throw 'Python dependency install failed'}
 }
 Push-Location "$root\mcp"
 try {if((Test-Path 'node_modules') -and ((Get-Item 'node_modules').Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'node_modules is a junction; use an independent checkout for npm ci'};npm ci --no-fund --no-audit;if($LASTEXITCODE){throw 'npm ci failed'}} finally {Pop-Location}
-New-Item -ItemType Directory -Force "$root\workspace","$root\mcp\state","$root\mcp\secrets" | Out-Null
+New-Item -ItemType Directory -Force "$root\workspace" | Out-Null
+foreach($dir in @("$root\mcp\state","$root\mcp\secrets")){
+ if(!(Test-Path -LiteralPath $dir)){
+  & "$root\mcp\src\native\private-dir.ps1" -Directory $dir|Out-Null
+ }else{
+  Write-Warning "Existing private state directory retained without ACL migration: $dir"
+ }
+}
 if(!(Test-Path "$root\mcp\config.json")){
- $c=@{name='ARK Universal';version='3.0.0-rc.1';host='127.0.0.1';port=7332;auth=@{mode='oauth'};roots=@("$root\workspace");protectedWritePaths=@();denyReadPaths=@("$root\mcp\secrets","$root\mcp\state");allowSystemWrite=$false;autoBackup=$true;maxOutputBytes=1048576;maxReadBytes=2097152;defaultTimeoutMs=30000;gui=@{enabled=$false;coordinateFallback=$false};browser=@{enabled=$false;headless=$true;userDataDir="$root\mcp\state\browser";downloadDir="$root\workspace\downloads"};git=@{allowPush=$false;secretScan=$true};audit=@{enabled=$true;maxBytes=8388608};autostart=$false;transport='stdio';externalServers=@{};skills=@{roots=@("$root\plugin\skills");max_skill_bytes=65536;max_resource_bytes=1048576;max_preflight_skills=16;preflight_max_bytes=120000};blender=@{host='127.0.0.1';port=19877;exe=$env:ARK_BLENDER_EXE}}
+ $c=@{name='ARK Universal';version='3.0.0-rc.1';host='127.0.0.1';port=7332;auth=@{mode='oauth';oauthFullAccess=$false;oauthAllowedTools=@('ark_runtime_capabilities')};roots=@("$root\workspace");protectedWritePaths=@();denyReadPaths=@("$root\mcp\secrets","$root\mcp\state");allowSystemWrite=$false;autoBackup=$true;maxOutputBytes=1048576;maxReadBytes=2097152;defaultTimeoutMs=30000;gui=@{enabled=$false;coordinateFallback=$false};browser=@{enabled=$false;headless=$true;userDataDir="$root\mcp\state\browser";downloadDir="$root\workspace\downloads"};git=@{allowPush=$false;secretScan=$true};audit=@{enabled=$true;maxBytes=8388608};autostart=$false;transport='stdio';externalMcpEnabled=$false;discoverClaudeMcp=$false;externalServers=@{};maxTaskLogBytes=8388608;maxTaskRuntimeMs=1800000;maxActiveTasks=4;maxJobMemoryBytes=4294967296;maxJobProcesses=32;maxJobCpuRate=7500;skills=@{roots=@("$root\plugin\skills");max_skill_bytes=65536;max_resource_bytes=1048576;max_preflight_skills=16;preflight_max_bytes=120000};blender=@{host='127.0.0.1';port=19877;exe=$env:ARK_BLENDER_EXE}}
  [IO.File]::WriteAllText("$root\mcp\config.json",($c|ConvertTo-Json -Depth 10),[Text.UTF8Encoding]::new($false))
 }
 if($Upstream){

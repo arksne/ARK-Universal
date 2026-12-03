@@ -9,14 +9,15 @@
     "start": "node src/index.js",
     "start:http": "node src/index.js --transport http",
     "start:stdio": "node src/index.js --transport stdio",
-    "test": "node tests/gates.mjs",
-    "test:quick": "node tests/gates.mjs --quick"
+    "test": "node tests/portable.mjs",
+    "test:quick": "node tests/portable.mjs --quick"
   },
   "engines": {
     "node": ">=20.10"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "playwright": "^1.65.1"
+    "playwright": "^1.65.1",
+    "ajv": "8.20.0"
   }
 }

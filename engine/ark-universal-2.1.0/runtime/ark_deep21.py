@@ -11,11 +11,19 @@ def arr(x,shape=None):
  a=np.asarray(x,float)
  if not np.isfinite(a).all() or (shape is not None and a.shape!=shape):raise ValueError('invalid finite array')
  return a
+def scalar(x,lo,hi):
+ if isinstance(x,bool) or not isinstance(x,(int,float,np.integer,np.floating)) or not math.isfinite(x) or not lo<=x<=hi:raise ValueError('scalar outside finite budget')
+ return float(x)
+def indices(x):
+ a=np.asarray(x)
+ if a.dtype.kind not in 'iu' or (a.dtype.kind=='u' and a.size and a.max()>np.iinfo(np.int64).max):raise ValueError('integer indices required')
+ return a.astype(np.int64)
 def template_fit(vertices,edges,landmarks,smooth=1.,max_displacement=.2):
  """Graph-harmonic landmark fit, fixed topology. Exact anchors, smooth displacement."""
- v=arr(vertices);e=np.asarray(edges,int)
- if v.ndim!=2 or v.shape[1]!=3 or not 3<=len(v)<=100000 or e.ndim!=2 or e.shape[1]!=2 or not len(e) or np.any(e<0) or np.any(e>=len(v)) or smooth<=0:raise ValueError('mesh')
- ids=np.array([x['vertex'] for x in landmarks],int);tar=arr([x['target'] for x in landmarks],(len(ids),3))
+ smooth=scalar(smooth,1e-12,1e12);max_displacement=scalar(max_displacement,0,1e6)
+ v=arr(vertices);e=indices(edges)
+ if v.ndim!=2 or v.shape[1]!=3 or not 3<=len(v)<=100000 or e.ndim!=2 or e.shape[1]!=2 or not len(e) or len(e)>600000 or np.any(e[:,0]==e[:,1]) or np.any(e<0) or np.any(e>=len(v)) or smooth<=0:raise ValueError('mesh')
+ ids=indices([x['vertex'] for x in landmarks]);tar=arr([x['target'] for x in landmarks],(len(ids),3))
  if not len(ids) or len(set(ids))!=len(ids) or np.any(ids<0) or np.any(ids>=len(v)):raise ValueError('anchors')
  d=np.linalg.norm(v[e[:,0]]-v[e[:,1]],axis=1);w=1/np.maximum(d,1e-6)
  row=np.r_[e[:,0],e[:,1]];col=np.r_[e[:,1],e[:,0]]
@@ -31,7 +39,8 @@ def template_fit(vertices,edges,landmarks,smooth=1.,max_displacement=.2):
 def sweep_mesh(root,sections,output,segments=48,closed=True):
  """Curved centerline, transported frames and arbitrary elliptical cross-sections."""
  c=arr([x['center'] for x in sections]);r=arr([x['radii'] for x in sections],(len(c),2))
- if c.ndim!=2 or c.shape[1]!=3 or not 3<=len(c)<=256 or not 12<=segments<=128 or np.any(r<=0):raise ValueError('sections')
+ if c.ndim!=2 or c.shape[1]!=3 or not 3<=len(c)<=256 or type(segments) is not int or not 12<=segments<=128 or np.any(r<=0):raise ValueError('sections')
+ if np.any(np.linalg.norm(np.diff(c,axis=0),axis=1)<1e-7):raise ValueError('duplicate adjacent center')
  tangent=np.gradient(c,axis=0);length=np.linalg.norm(tangent,axis=1)
  if np.any(length<1e-7):raise ValueError('degenerate tangent')
  tangent/=length[:,None];v=[];f=[];a=np.arange(segments)*2*np.pi/segments;u=np.array([1.,0,0])
@@ -90,17 +99,22 @@ def regional_compare(root,reference,candidate,regions,output,max_mean_delta=8,mi
  from ark_visual import write_png
  return {'pass':all(x['pass'] for x in rows),'regions':rows,'heatmap':write_png(root,output,cv2.applyColorMap(np.uint8(np.clip(heat*2.55,0,255)),cv2.COLORMAP_TURBO)),'scope':'authored regions, not semantic material classification'}
 def joint_limits(rotations,limits,max_speed_deg_s=360,fps=24):
+ fps=scalar(fps,1e-6,10000);max_speed_deg_s=scalar(max_speed_deg_s,0,1e9)
  q=arr(rotations)
- if q.ndim!=3 or q.shape[2]!=3 or not 2<=len(q)<=10000 or fps<=0:raise ValueError('Euler samples')
+ if q.ndim!=3 or q.shape[2]!=3 or not 2<=len(q)<=10000 or not 1<=q.shape[1]<=512 or q.size>3000000:raise ValueError('Euler samples')
  lim=arr(limits,(q.shape[1],3,2))
  if np.any(lim[:,:,0]>lim[:,:,1]):raise ValueError('limits')
  bad=(q<lim[:,:,0])|(q>lim[:,:,1]);speed=np.abs(np.diff(q,axis=0))*fps
  return {'pass':not bad.any() and float(speed.max())<=max_speed_deg_s,'limit_violations':int(bad.sum()),'max_euler_speed_deg_s':float(speed.max()),'scope':'unwrapped authored local Euler channels, not anatomical limit inference'}
 def retarget_local(source_quaternions,basis_quaternions,source_fps,target_fps):
  """Explicit rest-basis conjugation, xyzw input; resampling by shortest-arc SLERP."""
+ source_fps=scalar(source_fps,1e-6,240);target_fps=scalar(target_fps,1e-6,240)
  q=arr(source_quaternions);b=arr(basis_quaternions)
  if q.ndim!=3 or q.shape[-1]!=4 or b.shape!=(q.shape[1],4) or not 2<=len(q)<=10000 or min(source_fps,target_fps)<=0 or max(source_fps,target_fps)>240:raise ValueError('rotations')
- t=np.arange(len(q))/source_fps;nt=np.linspace(0,t[-1],round(t[-1]*target_fps)+1);out=[]
+ if not 1<=q.shape[1]<=512 or q.size>4000000:raise ValueError('joint/sample budget')
+ t=np.arange(len(q))/source_fps;count=max(2,round(t[-1]*target_fps)+1)
+ if count>10000 or count*q.shape[1]*4>4000000:raise ValueError('resampling output budget')
+ nt=np.linspace(0,t[-1],count);out=[]
  for i in range(q.shape[1]):
   basis=Rotation.from_quat(b[i]);r=basis*Rotation.from_quat(q[:,i])*basis.inv();out.append(Slerp(t,r)(nt).as_quat())
  return {'pass':True,'quaternions':np.stack(out,axis=1).tolist(),'times_s':nt.tolist(),'scope':'local rotational delta rest-basis transfer; no root/contact correction or recorded source included'}
@@ -110,8 +124,9 @@ def support_balance(com,support,margin=.0):
  h=ConvexHull(p);distance=-(a[...,:2]@h.equations[:,:2].T+h.equations[:,2]);min_d=float(distance.min())
  return {'pass':min_d>=margin,'min_margin_m':min_d,'scope':'static horizontal COM projection; not dynamic balance'}
 def spring_track(targets,fps=24,frequency=3,damping=.85):
+ fps=scalar(fps,1,240);frequency=scalar(frequency,.1,30);damping=scalar(damping,0,3)
  a=arr(targets)
- if a.ndim!=2 or not 2<=len(a)<=10000 or not 1<=fps<=240 or not .1<=frequency<=30 or not 0<=damping<=3:raise ValueError('spring')
+ if a.ndim!=2 or not 2<=len(a)<=10000 or not 1<=a.shape[1]<=512 or a.size>1000000:raise ValueError('spring')
  # stable implicit Euler, four substeps per frame
  dt=1/fps/4;w=2*np.pi*frequency;x=a[0].copy();v=np.zeros_like(x);out=[x.copy()]
  for i in range(1,len(a)):
@@ -122,10 +137,15 @@ def spring_track(targets,fps=24,frequency=3,damping=.85):
  o=np.array(out)
  return {'pass':bool(np.isfinite(o).all()),'positions':o.tolist(),'max_lag':float(np.linalg.norm(o-a,axis=1).max()),'scope':'secondary translational spring, no collision'}
 def texture_budget(images,budget_mb):
- if not images or budget_mb<=0:raise ValueError('budget')
- rows=[]
+ budget_mb=scalar(budget_mb,1e-12,1e9)
+ if not 1<=len(images)<=10000:raise ValueError('budget')
+ rows=[];seen=set()
  for i in images:
-  w,h=int(i['width']),int(i['height']);b=int(i.get('bytes_per_pixel',4));importance=float(i.get('importance',1))
+  w,h,b,m=i['width'],i['height'],i.get('bytes_per_pixel',4),i.get('min_side',256)
+  if any(type(x) is not int for x in (w,h,b,m)) or not 1<=m<=16384 or not 1<=b<=32:raise ValueError('integer image dimensions')
+  name=i['id']
+  if not isinstance(name,str) or not name or name in seen:raise ValueError('unique image IDs')
+  seen.add(name);importance=scalar(i.get('importance',1),1e-12,100)
   if min(w,h,b)<1 or max(w,h)>16384 or not 0<importance<=100:raise ValueError('image')
   rows.append({'id':i['id'],'w':w,'h':h,'bpp':b,'importance':importance,'min_side':int(i.get('min_side',256))})
  def cost(r):return r['w']*r['h']*r['bpp']*4/3

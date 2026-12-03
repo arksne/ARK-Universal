@@ -23,6 +23,12 @@ function Send-Result([object]$data) {
 
 try {
   switch ($Action) {
+    'identity' {
+      $proc = Get-Process -Id ([int]$p.pid) -ErrorAction Stop
+      $handle = $proc.Handle
+      if ($proc.HasExited) { throw 'Process has exited' }
+      Send-Result @{ ok = $true; pid = $proc.Id; start_ticks = [string]$proc.StartTime.ToUniversalTime().Ticks }
+    }
     'suspend' {
       if (-not ('UpcmNtApi' -as [type])) {
         Add-Type -Namespace UpcmNtApi -Name Native -MemberDefinition @"
@@ -31,7 +37,10 @@ try {
 "@
       }
       $proc = Get-Process -Id ([int]$p.pid) -ErrorAction Stop
-      $status = [UpcmNtApi.Native]::NtSuspendProcess($proc.Handle)
+      $handle = $proc.Handle
+      if ($p.expected_start_ticks -and ([string]$proc.StartTime.ToUniversalTime().Ticks -ne [string]$p.expected_start_ticks)) { throw 'Process identity mismatch' }
+      if ($proc.HasExited) { throw 'Process has exited' }
+      $status = [UpcmNtApi.Native]::NtSuspendProcess($handle)
       Send-Result @{ ok = ($status -eq 0); pid = [int]$p.pid; ntstatus = $status }
     }
     'resume' {
@@ -42,7 +51,10 @@ try {
 "@
       }
       $proc = Get-Process -Id ([int]$p.pid) -ErrorAction Stop
-      $status = [UpcmNtApi.Native]::NtResumeProcess($proc.Handle)
+      $handle = $proc.Handle
+      if ($p.expected_start_ticks -and ([string]$proc.StartTime.ToUniversalTime().Ticks -ne [string]$p.expected_start_ticks)) { throw 'Process identity mismatch' }
+      if ($proc.HasExited) { throw 'Process has exited' }
+      $status = [UpcmNtApi.Native]::NtResumeProcess($handle)
       Send-Result @{ ok = ($status -eq 0); pid = [int]$p.pid; ntstatus = $status }
     }
     'list' {

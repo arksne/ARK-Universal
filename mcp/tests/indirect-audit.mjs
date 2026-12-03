@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {ok} from '../src/core/result.js';
+import {Registry,S} from '../src/registry.js';
+import {Security} from '../src/core/security.js';
+import {Backups} from '../src/core/backup.js';
+import {register as git} from '../src/tools/git.js';
+import {register as debug} from '../src/tools/debug.js';
+import {ArtifactManager} from '../src/artifacts.js';
+import {register as artifact} from '../src/tools/artifacts.js';
+import {register as terminal} from '../src/tools/terminal.js';
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'ark-indirect-')),w=path.join(root,'repo');
+fs.mkdirSync(w);const sec=Object.create(Security.prototype);sec.config={};sec.roots=[w];sec.rootPaths=[w];
+const g=(...args)=>execFileSync('git',args,{cwd:w,encoding:'utf8',stdio:['ignore','pipe','pipe']});
+const ctx={security:sec,config:{git:{}},backups:new Backups(sec,{backupDir:path.join(root,'backups')})};
+ctx.artifacts=new ArtifactManager({dir:path.join(root,"artifacts")});
+const r=new Registry(ctx);artifact(r,ctx);git(r,ctx);debug(r,ctx);terminal(r,ctx);
+const call=async(name,args={})=>(await r.call(name,args)).envelope;
+let pass=0,fail=0;async function test(n,f){try{await f();pass++;console.log('PASS',n)}catch(e){fail++;console.log('FAIL',n,e.message)}}
+try{
+ g('init','-q');g('config','core.autocrlf','false');g('config','user.name','Fixture');g('config','user.email','fixture@example.invalid');
+ const file=path.join(w,'a.txt'),outside=path.join(root,'outside.txt');fs.writeFileSync(file,'Error: original\n');fs.writeFileSync(outside,'Error: fixture-outside');
+ g('add','a.txt');g('commit','-qm','fixture');
+ await test('debug cannot read outside root',async()=>assert.equal((await call('analyze_crash',{path:outside})).error_code,'PATH_OUTSIDE_ROOTS'));
+ await test('debug allowed log',async()=>assert.equal((await call('analyze_crash',{path:file})).success,true));
+ await test('git protected restore blocked',async()=>{fs.writeFileSync(file,'changed\n');sec.config.protectedWritePaths=[file];try{assert.equal((await call('git_restore',{paths:['a.txt']})).success,false);assert.equal(fs.readFileSync(file,'utf8'),'changed\n')}finally{sec.config.protectedWritePaths=[]}});
+ await test('git explicit restore backs up modified file',async()=>{fs.writeFileSync(file,'changed\n');assert.equal((await call('git_restore',{paths:['a.txt']})).success,true);assert.equal(fs.readFileSync(file,'utf8'),'Error: original\n');assert(ctx.backups.list().some(b=>b.source===file))});
+ await test('git option-like ref rejected',async()=>assert.equal((await call('git_show',{ref:'--help'})).error_code,'INVALID_PARAMS'));
+ await test('git failure not reported successful',async()=>assert.equal((await call('git_show',{ref:'nonexistent-fixture-ref'})).success,false));
+ await test('terminal invalid shell rejected without launch',async()=>assert.equal((await call('run_command',{command:'echo fixture',shell:'invalid'})).error_code,'INVALID_PARAMS'));
+ await test('artifact ID cannot fall back to outside file',async()=>assert.equal((await call('validate_artifact',{artifact_id:outside})).success,false));
+ await test('valid explicit file validation',async()=>assert.equal((await call('validate_artifact',{path:file})).result.checks.ok,true));
+ await test('artifact extension rejects traversal',async()=>assert.equal((await call('save_artifact',{base64:'Zml4dHVyZQ==',ext:'../fixture'})).success,false));
+ await test('artifact read rejects changed payload',async()=>{const a=await ctx.artifacts.saveBuffer(Buffer.from('original'));fs.writeFileSync(a.path,'modified');assert.equal((await call('read_artifact',{artifact_id:a.id})).error_code,'ARTIFACT_INTEGRITY');});
+ await test('artifact valid bytes round trip',async()=>{const a=await ctx.artifacts.saveBuffer(Buffer.from('fixture'));assert.equal((await call('read_artifact',{artifact_id:a.id})).result.content,'fixture');});
+ await test('remote operations disabled before Git launch',async()=>{for(const [n,a] of [['git_fetch',{}],['git_pull',{}],['git_clone',{url:'https://example.invalid/repo',destination:path.join(w,'clone')}],['git_push',{}]])assert.equal((await call(n,a)).success,false);});
+ await test('debugger disabled before connection',async()=>assert.equal((await call('attach_debugger',{ws_url:'ws://127.0.0.1:1'})).error_code,'DEBUG_DISABLED'));
+ await test('JSON artifact keeps payload separate from receipt',async()=>{const a=await ctx.artifacts.saveBuffer(Buffer.from('{"fixture":true}'),{ext:'json'});assert.equal((await ctx.artifacts.read(a.id)).text,'{"fixture":true}');assert.equal(ctx.artifacts.list().filter(x=>x.id===a.id).length,1);});
+ await test('image wrapper result keeps correct envelope',async()=>{r.add({name:'fixture_image',inputSchema:S(),handler:()=>({envelope:ok({data:'fixture'}),images:[{mimeType:'image/png',data:'AA=='}]})});const q=await r.call('fixture_image',{});assert.equal(q.envelope.result.data,'fixture');assert.equal(q.images.length,1)});
+}finally{fs.rmSync(root,{recursive:true,force:true})}
+console.log('TOTAL',pass,'/',pass+fail);process.exitCode=fail?1:0;

@@ -96,10 +96,11 @@ async function splitImages(ctx, result, prefix = 'blender') {
     artifacts.push({ id: a.id, path: a.path, kind: 'image', bytes: a.bytes });
   }
   if (typeof result.path === 'string' && /\.(png|jpe?g)$/i.test(result.path) && images.length === 0 && fs.existsSync(result.path)) {
-    const st = fs.statSync(result.path);
+    const resolved=ctx.security.resolve(result.path,{mustExist:true});
+    const st=fs.statSync(resolved);
     if (st.size > 0 && st.size < 8 * 1024 * 1024) {
-      const buf = await fsp.readFile(result.path);
-      const a = await ctx.artifacts.saveFile(result.path, { prefix, kind: 'image' });
+      const buf = await fsp.readFile(resolved);
+      const a = await ctx.artifacts.saveFile(resolved, { prefix, kind: 'image' });
       images.push({ mimeType: result.path.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg', data: buf.toString('base64') });
       artifacts.push({ id: a.id, path: a.path, kind: 'image', bytes: a.bytes });
     }
@@ -179,14 +180,14 @@ export function register(registry, ctx) {
       if(mode !== 'live') throw err('INVALID_PARAMS','Use ark_runtime_run for headless jobs');
       const routeText = [args.request, args.goal, args.target, args.asset_type].filter(Boolean).join(' | ');
       await ctx.skillsEngine.ensureIndex();
-      const route = ctx.skillRouter.route(routeText, { maxSkills: args.max_skills });
+      const route = ctx.skillRouter.route(routeText, { maxSkills: args.max_skills, domain: '3d' });
       const names = args.skills_mode === 'mandatory'
         ? route.mandatory.map((m) => m.name)
         : route.order;
       const maxBytes = Number(ctx.config.skills?.preflight_max_bytes) || 400000;
       const loaded = await ctx.skillsEngine.loadMany(names, { maxBytes });
       const mandatoryLoaded = route.mandatory.every((m) => loaded.some((s) => s.name === m.name && !s.skipped));
-      if (!mandatoryLoaded) {
+      if (route.missing.length || !mandatoryLoaded) {
         throw err('PREFLIGHT_FAILED', 'Mandatory skill texts did not fit the preflight byte budget. Raise config.skills.preflight_max_bytes.');
       }
       const budget = {

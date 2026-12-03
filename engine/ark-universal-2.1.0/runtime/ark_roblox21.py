@@ -10,10 +10,13 @@ PROFILE={'max_meshes':64,'max_vertices':50000,'max_triangles':80000,'per_mesh_tr
 def write(p,data):
  with p.open('x',encoding='utf8') as f:json.dump(data,f,indent=2,allow_nan=False)
 def triangles(v,faces):
+ v=np.asarray(v,float)
+ if v.ndim!=2 or v.shape[1]!=3 or not len(v) or not np.isfinite(v).all():raise ValueError('finite vertices required')
  out=[]
  for f in faces:
-  if len(f)<3:raise ValueError('invalid face')
+  if len(f)<3 or any(isinstance(x,(bool,np.bool_)) or not isinstance(x,(int,np.integer)) for x in f):raise ValueError('integer face indices required')
   for k in range(1,len(f)-1):out.append((int(f[0]),int(f[k]),int(f[k+1])))
+ if not out:raise ValueError('empty triangles')
  t=np.asarray(out,int)
  if t.min()<0 or t.max()>=len(v):raise ValueError('triangle indices')
  cross=np.cross(v[t[:,1]]-v[t[:,0]],v[t[:,2]]-v[t[:,0]])

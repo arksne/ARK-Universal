@@ -2,19 +2,26 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import {
   STATE_DIR, ensureDir, ensureDirSync, uid, nowIso, readJsonSync, writeJsonAtomic, err, hashFile,
 } from './core/util.js';
 
 export class ArtifactManager {
-  constructor() {
-    this.dir = path.join(STATE_DIR, 'artifacts');
+  constructor({dir=path.join(STATE_DIR,'artifacts')}={}) {
+    this.dir=path.resolve(dir);
     ensureDirSync(this.dir);
   }
 
+  _identity(id,ext){
+    if(typeof id!=='string'||!/^[a-zA-Z0-9_-]{1,128}$/.test(id)||typeof ext!=='string'||!/^[a-zA-Z0-9]{1,12}$/.test(ext))throw err('INVALID_ARTIFACT','Invalid artifact identity or extension');
+    return path.join(this.dir,id+'.payload.'+ext);
+  }
   async _write(record, buf) {
-    const file = path.join(this.dir, `${record.id}.${record.ext}`);
-    await fsp.writeFile(file, buf);
+    if(!Buffer.isBuffer(buf)||buf.length>32*1024*1024)throw err('ARTIFACT_LIMIT','Artifact exceeds 32 MiB');
+    const file=this._identity(record.id,record.ext);
+    await fsp.writeFile(file,buf,{flag:"wx"});
+    record.sha256=await hashFile(file);
     record.path = file;
     record.bytes = buf.length;
     record.created_at = nowIso();
@@ -25,7 +32,8 @@ export class ArtifactManager {
   async saveBase64(b64, { ext = 'png', prefix = 'artifact', kind = 'image', meta = null } = {}) {
     const id = uid(prefix);
     const record = { id, ext, kind, mime: mimeFor(ext), meta };
-    return this._write(record, Buffer.from(String(b64), 'base64'));
+    if(typeof b64!=='string'||b64.length>45*1024*1024)throw err('ARTIFACT_LIMIT','Base64 exceeds budget');
+    return this._write(record, Buffer.from(b64, 'base64'));
   }
 
   async saveBuffer(buf, { ext = 'bin', prefix = 'artifact', kind = 'file', meta = null } = {}) {
@@ -35,13 +43,16 @@ export class ArtifactManager {
 
   async saveFile(sourcePath, { prefix = 'file', kind = 'file', copy = true } = {}) {
     const st = await fsp.stat(sourcePath);
+    if(!st.isFile()||st.size>32*1024*1024)throw err('ARTIFACT_LIMIT','Bounded regular file required');
+    if(!copy)throw err('INVALID_ARTIFACT','Artifact must copy its payload');
     const ext = path.extname(sourcePath).replace('.', '') || 'bin';
     const id = uid(prefix);
-    const file = path.join(this.dir, `${id}.${ext}`);
-    if (copy) await fsp.copyFile(sourcePath, file);
+    const file=this._identity(id,ext);
+    await fsp.copyFile(sourcePath,file,fs.constants.COPYFILE_EXCL);
+    const copied=await fsp.stat(file);if(copied.size!==st.size||copied.size>32*1024*1024){await fsp.unlink(file);throw err('ARTIFACT_INTEGRITY','Source changed during copy');}
     const record = {
       id, ext, kind, mime: mimeFor(ext), path: file, bytes: st.size,
-      sha256: await hashFile(sourcePath), source: sourcePath, created_at: nowIso(),
+      sha256: await hashFile(file), source: sourcePath, created_at: nowIso(),
     };
     await writeJsonAtomic(path.join(this.dir, `${id}.json`), record);
     return record;
@@ -50,7 +61,7 @@ export class ArtifactManager {
   list(limit = 100) {
     const out = [];
     for (const f of fs.readdirSync(this.dir)) {
-      if (!f.endsWith('.json')) continue;
+      if (!f.endsWith('.json')||f.includes('.payload.')) continue;
       const rec = readJsonSync(path.join(this.dir, f), null);
       if (rec) out.push(rec);
     }
@@ -58,27 +69,25 @@ export class ArtifactManager {
   }
 
   get(id) {
-    const rec = readJsonSync(path.join(this.dir, `${path.basename(String(id))}.json`), null);
-    if (!rec) throw err('ARTIFACT_NOT_FOUND', `Artifact not found: ${id}`);
+    this._identity(id,'json');
+    const rec=readJsonSync(path.join(this.dir,id+'.json'),null);
+    if(!rec||rec.id!==id)throw err('ARTIFACT_NOT_FOUND','Unknown artifact');
+    const file=this._identity(id,rec.ext);
+    if(rec.path!==file)throw err('INVALID_ARTIFACT','Artifact path mismatch');
+    const st=fs.lstatSync(file);
+    if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>32*1024*1024)throw err('INVALID_ARTIFACT','Invalid artifact payload');
     return rec;
   }
-
-  async read(id, { base64 = false } = {}) {
-    const rec = this.get(id);
-    const buf = await fsp.readFile(rec.path);
-    return { artifact: rec, base64: base64 ? buf.toString('base64') : null, text: base64 ? null : buf.toString('utf8') };
+  async read(id,{base64=false}={}){
+    const rec=this.get(id),buf=await fsp.readFile(rec.path);
+    if(buf.length!==rec.bytes||crypto.createHash('sha256').update(buf).digest('hex')!==rec.sha256)throw err('ARTIFACT_INTEGRITY','Payload does not match receipt');
+    return {artifact:rec,base64:base64?buf.toString('base64'):null,text:base64?null:buf.toString('utf8')};
   }
-
-  async validate(idOrPath) {
-    let file;
-    let rec = null;
-    try {
-      rec = this.get(idOrPath);
-      file = rec.path;
-    } catch {
-      file = idOrPath;
-    }
+  async validate(idOrPath,{explicitPath=false}={}){
+    const rec=explicitPath?null:this.get(idOrPath);
+    const file=rec?rec.path:idOrPath;
     const st = await fsp.stat(file);
+    if(!st.isFile()||st.size>32*1024*1024)throw err("ARTIFACT_LIMIT","Bounded regular file required");
     const buf = Buffer.alloc(Math.min(st.size, 65536));
     const fh = await fsp.open(file, 'r');
     await fh.read(buf, 0, buf.length, 0);
@@ -90,7 +99,8 @@ export class ArtifactManager {
     }
     if (lower.endsWith('.png')) checks.png_valid = buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
     if (lower.endsWith('.zip')) checks.zip_valid = buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b;
-    checks.ok = checks.exists && checks.non_empty && checks.json_valid !== false && checks.png_valid !== false && checks.zip_valid !== false;
+    checks.receipt_valid=rec?rec.sha256===checks.sha256&&rec.bytes===st.size:null;
+    checks.ok = checks.receipt_valid!==false && checks.exists && checks.non_empty && checks.json_valid !== false && checks.png_valid !== false && checks.zip_valid !== false;
     return { path: file, artifact: rec, checks };
   }
 }

@@ -17,6 +17,11 @@ switch($Command){
  }
  'job' {if(!$Job){throw 'Provide -Job'};& $py -B $runtime (Resolve-Path $Job).Path}
  'mcp' {& node "$root\mcp\src\index.js" --transport stdio}
- 'test' {& $py -B -m unittest discover -s "$root\engine\ark-universal-2.1.0\tests" -p 'test_ark30_hardening.py'}
+ 'test' {
+  foreach($pattern in @('test_ark30_hardening.py','test_release_audit.py','test_job_contract.py','test_broad_audit.py','test_route_fixtures.py','test_concurrent_pipeline.py')){
+   & $py -B -m unittest discover -s "$root\engine\ark-universal-2.1.0\tests" -p $pattern
+   if($LASTEXITCODE){exit $LASTEXITCODE}
+  }
+ }
 }
 exit $LASTEXITCODE

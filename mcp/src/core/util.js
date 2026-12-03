@@ -38,13 +38,13 @@ export async function readJson(p, dflt = null) {
 }
 export async function writeJsonAtomic(p, obj) {
   await ensureDir(path.dirname(p));
-  const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${p}.${process.pid}.${crypto.randomUUID()}.tmp`;
   await fsp.writeFile(tmp, JSON.stringify(obj, null, 2), 'utf8');
   await fsp.rename(tmp, p);
 }
 export function writeJsonAtomicSync(p, obj) {
   ensureDirSync(path.dirname(p));
-  const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${p}.${process.pid}.${crypto.randomUUID()}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf8');
   fs.renameSync(tmp, p);
 }
@@ -103,9 +103,9 @@ export function runProcess(cmd, args = [], opts = {}) {
     }
     const outChunks = [];
     const errChunks = [];
-    let outLen = 0, errLen = 0, killed = false;
-    child.stdout.on('data', (d) => { if (outLen < maxBuffer) { outChunks.push(d); outLen += d.length; } });
-    child.stderr.on('data', (d) => { if (errLen < maxBuffer) { errChunks.push(d); errLen += d.length; } });
+    let outLen = 0, errLen = 0, killed = false,outTruncated=false,errTruncated=false;
+    child.stdout.on('data',d=>{const n=Math.min(d.length,Math.max(0,maxBuffer-outLen));if(n)outChunks.push(d.subarray(0,n));outLen+=n;outTruncated ||= n<d.length;});
+    child.stderr.on('data',d=>{const n=Math.min(d.length,Math.max(0,maxBuffer-errLen));if(n)errChunks.push(d.subarray(0,n));errLen+=n;errTruncated ||= n<d.length;});
     const timer = timeoutMs > 0 ? setTimeout(() => { killed = true; killTree(child.pid); }, timeoutMs) : null;
     child.on('error', (e) => {
       if (timer) clearTimeout(timer);
@@ -123,7 +123,7 @@ export function runProcess(cmd, args = [], opts = {}) {
         durationMs: Date.now() - started,
         pid: child.pid ?? null,
         signal: signal || null,
-        timedOut: killed,
+        timedOut: killed,truncated:outTruncated||errTruncated,stdoutTruncated:outTruncated,stderrTruncated:errTruncated,
       });
     });
     try {

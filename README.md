@@ -1,5 +1,10 @@
 # ARK Universal
-**3.0.0-rc.1 | Windows-first | release candidate**
+
+Local development: read [AGENTS.md](AGENTS.md) and [PROJECT_MEMORY.md](PROJECT_MEMORY.md) before any ARK task.
+
+**0.1 alpha maturity | Windows-first | working preview**
+
+Historical package/tag identifiers remain 3.0.0-rc.1. This source revision is not a certified stable release.
 
 One repository for a local AI execution harness: Universal PC MCP, ARK numerical and 3D production engine, and 110 task-routing skills. ARK connects an MCP-capable agent to real workstation tools, reproducible computations, Blender headless jobs and scoped Roblox Studio experiments. It does not contain an LLM or run an autonomous AI service by itself.
 
@@ -18,6 +23,8 @@ Install Git, Node.js 22 and Python 3.12. Run from this checkout:
 .\setup.ps1
 .\ark.ps1 capabilities
 .\ark.ps1 smoke
+.\ark.ps1 test
+npm --prefix mcp test
 .\ark.ps1 mcp
 ```
 Use the stdio MCP transport by default. It is a privileged local tool, not a public service. See the installation guide for optional packages, Blender executable and upstream skills.
@@ -34,7 +41,7 @@ ark.ps1             Single launcher
 ```
 
 ## Release quality
-The local migration passed 357 regression-test executions across seven versions, including eight new negative regressions. Several old tests use local fixture files not distributed here. This is **not** a stable 3.0 release. The original 34 requirements remain, including unresolved semantic anatomy, rig automation, cinematic review and full Roblox skinning. A successful technical report is not artistic approval.
+The current revision passed a clean-source installation on Windows 10 (new Python 3.12 virtual environment and npm install), the 67 portable Python checks, the full portable MCP test command and a real SDK stdio client performing a confirmed FABRIK job. See [release status](docs/RELEASE_STATUS.md) for the exact tested scope. 165 runtime operations, 156 base MCP tools and 110 skill definitions are registered, not individually certified. Optional Blender/Roblox/GUI/browser/debug and upstream resources require separate setup and verification. The owner-level server executes with workstation user privileges; it is not a sandbox. Do not expose it to untrusted clients.
 
 No personal files, tokens, user projects, downloaded weights, VDB caches, or proprietary character assets are bundled. This public repository does not automatically grant an open-source license to original ARK code; see NOTICE.md.
 

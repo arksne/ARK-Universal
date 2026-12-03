@@ -35,6 +35,9 @@ export function fail(code, message, extra = {}) {
 /** Normalize whatever a handler returned into { envelope, images } */
 export function normalizeHandlerResult(value) {
   if (!value || typeof value !== 'object') return { envelope: ok(value), images: [] };
+  if(value.envelope && typeof value.envelope.success==='boolean' && Object.hasOwn(value.envelope,'error_code')){
+    return {envelope:value.envelope,images:Array.isArray(value.images)?value.images:[]};
+  }
   if (Object.prototype.hasOwnProperty.call(value, 'success') && Object.prototype.hasOwnProperty.call(value, 'error_code')) {
     const { images = [], ...env } = value;
     return { envelope: env, images };

@@ -57,10 +57,10 @@ export function register(registry, ctx) {
     inputSchema: S({ artifact_id: P.string('Artifact id'), path: P.string('File path') }),
     handler: async (args) => {
       const target = args.artifact_id || args.path;
-      if (!target) throw err('INVALID_PARAMS', 'Provide artifact_id or path');
+      if (!!args.artifact_id===!!args.path) throw err('INVALID_PARAMS', 'Provide artifact_id or path');
       let resolved = target;
       if (args.path) resolved = ctx.security.resolve(args.path, { mustExist: true });
-      return ok(await ctx.artifacts.validate(resolved));
+      return ok(await ctx.artifacts.validate(resolved,{explicitPath:!!args.path}));
     },
   });
 

@@ -91,7 +91,7 @@ function ensurePath() {
 async function main() {
   ensurePath();
   const args = parseArgs(process.argv.slice(2));
-  const transport = args.transport || process.env.UPCM_TRANSPORT || 'http';
+  const transport = args.transport || process.env.UPCM_TRANSPORT || 'stdio';
   ensureDirSync(STATE_DIR);
   const { ctx, registry } = buildContext({ transport });
   log(`Universal PC MCP ${VERSION} starting (transport=${transport}, tools=${registry.tools.size})`);

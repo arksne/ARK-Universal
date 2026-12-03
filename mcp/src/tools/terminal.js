@@ -2,7 +2,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { S, P } from '../registry.js';
-import { ok } from '../core/result.js';
+import { ok, fail } from '../core/result.js';
 import { err, uid, ensureDir, STATE_DIR } from '../core/util.js';
 
 function maxOut(ctx) { return Number(ctx.config.maxOutputBytes) || 200000; }
@@ -26,11 +26,11 @@ async function runTask(ctx, { command, args, cwd, shell, encoding, timeout_ms, b
   const timeout = Math.max(1000, Number(timeout_ms) || Number(ctx.config.defaultTimeoutMs) || 120000);
   const t = await ctx.tasks.start({ command, args, cwd: absCwd, shell: !!shell, encoding: encoding || 'utf8', name, kind: 'command', env });
   if (background) {
-    return ok({ task_id: t.id, status: 'running', pid: t.pid, command: t.command, cwd: absCwd, hint: 'Poll get_task_status / get_task_output with this task_id' }, { task_id: t.id });
+    return ok({ task_id: t.id, status: t.status, pid: t.pid, command: t.command, cwd: absCwd, hint: 'Poll get_task_status / get_task_output with this task_id' }, { task_id: t.id });
   }
   const meta = await ctx.tasks.wait(t.id, timeout);
   const c = await collect(ctx, t.id);
-  return ok({
+  const result={
     task_id: t.id,
     status: meta.status,
     pid: meta.pid,
@@ -38,17 +38,21 @@ async function runTask(ctx, { command, args, cwd, shell, encoding, timeout_ms, b
     cwd: absCwd,
     exit_code: meta.exit_code,
     duration_ms: meta.duration_ms,
-    timed_out: meta.status === 'running',
+    timed_out: meta.timed_out===true,
+    wait_expired: ['starting','running','paused'].includes(meta.status),
+    tree_confirmed: meta.tree_confirmed===true,
     stdout: c.stdout,
     stderr: c.stderr,
-  }, {
+  };
+  const extra={
     task_id: t.id,
     stdout: c.stdout,
     stderr: c.stderr,
     exit_code: meta.exit_code ?? (meta.status === 'running' ? null : 1),
     truncated: c.truncated,
     next_cursor: c.next_cursor,
-  });
+  };
+  return ['failed','canceled','orphaned'].includes(meta.status)?fail('COMMAND_FAILED',meta.error||meta.status,{...extra,result}):ok(result,extra);
 }
 
 export function register(registry, ctx) {
@@ -66,6 +70,7 @@ export function register(registry, ctx) {
     }, ['command']),
     handler: async (args) => {
       const shell = String(args.shell || 'powershell').toLowerCase();
+      if(!['cmd','powershell'].includes(shell))throw err('INVALID_PARAMS','Unknown shell');
       if (shell === 'cmd') {
         return runTask(ctx, { command: 'cmd.exe', args: ['/d', '/s', '/c', String(args.command)], cwd: args.cwd, shell: false, encoding: 'utf8', timeout_ms: args.timeout_ms, background: args.background, name: args.name });
       }

@@ -1,5 +1,5 @@
 """Deterministic execution graph, bounded candidate selection, local receipts."""
-import hashlib,json,networkx as nx,time
+import hashlib,json,networkx as nx,time,math
 from pathlib import Path
 def digest(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 def safe(root,n):
@@ -38,15 +38,17 @@ def execute_graph(root,tasks,dispatch,max_tasks=64):
  return {'pass':all(r['pass'] for r in results.values()),'results':results}
 def candidate_select(candidates,criteria):
  if not candidates or not criteria:raise ValueError('empty candidates/criteria')
+ if len({c['id'] for c in candidates})!=len(candidates):raise ValueError('duplicate candidate IDs')
  accepted=[]
  for c in candidates:
-  if not c.get('pass'):continue
+  if c.get('pass') is not True:continue
   score=0;ok=True
   for k in criteria:
    v=c['metrics'][k['key']];direction=k['direction'];limit=k['threshold'];w=k.get('weight',1)
-   if direction not in ('min','max') or w<0:raise ValueError('invalid criterion')
+   if direction not in ('min','max') or any(isinstance(x,bool) or not isinstance(x,(int,float)) or not math.isfinite(x) for x in (v,limit,w)) or w<0:raise ValueError('invalid/nonfinite criterion or metric')
    if (direction=='min' and v>limit) or (direction=='max' and v<limit):ok=False
    score+=w*(v if direction=='max' else -v)
+  if not math.isfinite(score):raise ValueError('nonfinite score')
   if ok:accepted.append((score,c['id']))
  accepted.sort(key=lambda x:(-x[0],x[1]))
  return {'pass':bool(accepted),'ranked':[{'id':i,'score':s} for s,i in accepted]}

@@ -1,3 +1,4 @@
+import Ajv from 'ajv';
 // Universal PC MCP - tool registry
 import { normalizeHandlerResult, fail, envelope } from './core/result.js';
 import { ToolError, nowIso, sanitizeForJson, err } from './core/util.js';
@@ -19,6 +20,7 @@ export class Registry {
   constructor(ctx) {
     this.ctx = ctx;
     this.tools = new Map();
+    this.ajv = new Ajv({strict:true, allErrors:true, coerceTypes:false, useDefaults:false, removeAdditional:false, ownProperties:true});
     this.metrics = new Map();
     this.startedAt = Date.now();
     this.callCount = 0;
@@ -29,14 +31,18 @@ export class Registry {
     if (!tool || !tool.name || typeof tool.handler !== 'function') throw new Error('Invalid tool definition');
     if (this.tools.has(tool.name)) throw new Error(`Duplicate tool: ${tool.name}`);
     if (!/^[a-zA-Z0-9_\-]+$/.test(tool.name)) throw new Error(`Invalid tool name: ${tool.name}`);
+    const schema = tool.inputSchema || S();
+    const validate = this.ajv.compile(schema);
     this.tools.set(tool.name, {
       name: tool.name,
       title: tool.title || tool.name,
       description: tool.description || '',
-      inputSchema: tool.inputSchema || S(),
+      inputSchema: schema,
+      validate,
       annotations: tool.annotations || {},
       handler: tool.handler,
       group: tool.group || 'general',
+      oauthSafe: tool.oauthSafe===true,
     });
     return this;
   }
@@ -60,14 +66,10 @@ export class Registry {
   }
 
   validateArgs(tool, args) {
-    const schema = tool.inputSchema;
-    const obj = args && typeof args === 'object' ? args : {};
-    if (schema && Array.isArray(schema.required)) {
-      for (const key of schema.required) {
-        if (obj[key] === undefined || obj[key] === null) {
-          throw err('INVALID_PARAMS', `Missing required parameter: ${key}`);
-        }
-      }
+    const obj = args === undefined ? {} : args;
+    if (!tool.validate(obj)) {
+      const detail = (tool.validate.errors || []).slice(0,8).map(e=>`${e.instancePath || '/'} ${e.message}`).join('; ');
+      throw err('INVALID_PARAMS', detail || 'Invalid arguments');
     }
     return obj;
   }
@@ -136,4 +138,5 @@ export class Registry {
   }
 
   has(name) { return this.tools.has(name); }
+  isOAuthSafe(name){return this.tools.get(name)?.oauthSafe===true;}
 }

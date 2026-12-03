@@ -1,2 +1,6 @@
 # Security policy
 ARK is a privileged local automation tool. Do not expose its port to the public internet or grant access to untrusted clients. Root restrictions are application-level checks, not an operating-system sandbox: shell commands and trusted Python/Blender jobs can access the user's permissions. Use a dedicated limited Windows account/VM for sensitive workloads. Run only reviewed jobs. Keep secrets outside Git; OAuth credentials and logs are local. Default setup binds loopback, disables desktop/browser tools and Git push, and creates a restricted workspace. Enable extra capabilities only when necessary. The old installed server is independent of this checkout. No third-party security audit is claimed. Report issues via GitHub's private vulnerability reporting if enabled; do not publish exploit details or secrets.
+
+## Current local alpha security contract
+
+See [MCP security and migration notes](mcp/SECURITY.md). HTTP is authenticated and loopback-only. OAuth defaults to an explicit minimal tool profile; old grants require reauthorization after migration. Static owner credentials and stdio remain trusted privileged access. Audit pass 06 is targeted verification, not full security acceptance.

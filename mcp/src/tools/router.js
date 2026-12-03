@@ -16,14 +16,15 @@ class McpRouter {
   }
 
   discover() {
-    const out = {};
+    const out = Object.create(null);
+    if(this.ctx.config.externalMcpEnabled!==true)return out;
     const add = (defs, source) => {
       for (const [name, def] of Object.entries(defs || {})) {
         if (!def || typeof def !== 'object') continue;
         out[name] = { ...def, __source: source };
       }
     };
-    try {
+    if(this.ctx.config.discoverClaudeMcp===true)try {
       const claudeCfg = readJsonSync(path.join(os.homedir(), '.claude.json'), {});
       add(claudeCfg.mcpServers, '.claude.json');
     } catch { /* none */ }
@@ -41,8 +42,8 @@ class McpRouter {
         source: def.__source,
         transport: def.url ? (def.type || 'http') : 'stdio',
         command: def.command || null,
-        args: def.args || [],
-        url: def.url || null,
+        args_count: Array.isArray(def.args)?def.args.length:0,
+        url_origin: def.url?(()=>{try{return new URL(def.url).origin}catch{return null}})():null,
         env_keys: def.env ? Object.keys(def.env) : [],
         status: cached ? (cached.error ? 'error' : 'connected') : 'not_connected',
         tools_count: cached?.tools?.length ?? null,
@@ -53,6 +54,7 @@ class McpRouter {
   }
 
   async connect(name) {
+    if(this.ctx.config.externalMcpEnabled!==true)throw err('EXTERNAL_MCP_DISABLED','External MCP requires explicit local owner configuration');
     const defs = this.discover();
     const def = defs[name];
     if (!def) throw err('SERVER_NOT_FOUND', `Unknown MCP server: ${name}`);
@@ -141,7 +143,7 @@ export function register(registry, ctx) {
   });
 
   tools.push({
-    name: 'discover_mcp_servers', group: 'mcp', description: 'Discover MCP servers from Claude/Codex/this server config files (does not start them).',
+    name: 'discover_mcp_servers', group: 'mcp', description: 'Discover explicitly enabled external MCP configuration without starting servers; Claude discovery requires separate opt-in.',
     annotations: { readOnlyHint: true },
     inputSchema: S(),
     handler: async () => {

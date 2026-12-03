@@ -8,13 +8,14 @@ import { createMcpServer } from './server.js';
 import { OAuthStore } from './oauth.js';
 import { PKG_ROOT, VERSION } from './core/util.js';
 
-const BODY_LIMIT = 32 * 1024 * 1024;
-const OAUTH_LOG = path.join(PKG_ROOT, 'state', 'oauth.log');
-
-function oauthLog(event, data = {}) {
-  try {
-    fs.appendFileSync(OAUTH_LOG, JSON.stringify({ ts: new Date().toISOString(), event, ...data }) + '\n', 'utf8');
-  } catch { /* diagnostics must never break auth */ }
+const BODY_LIMIT = 4 * 1024 * 1024;
+// Do not log arbitrary user-agent, redirect URLs or credentials.
+function oauthLog() {}
+function canonicalBase(value) {
+ const u=new URL(value);
+ if(u.username||u.password||u.pathname!=='/'||u.search||u.hash||
+    (u.protocol!=='https:'&&!(u.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(u.hostname))))throw Error('Canonical HTTP origin must be HTTPS or loopback HTTP');
+ return u.origin;
 }
 
 function sendJson(res, status, obj, extraHeaders = {}) {
@@ -58,12 +59,6 @@ function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-function baseUrl(req) {
-  const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() || 'http';
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '127.0.0.1');
-  return `${proto}://${host}`;
-}
-
 function appendQuery(uri, params) {
   const u = new URL(uri);
   for (const [k, v] of Object.entries(params)) if (v != null) u.searchParams.set(k, v);
@@ -71,34 +66,32 @@ function appendQuery(uri, params) {
 }
 
 export async function startHttpServer(ctx, registry, opts = {}) {
-  const host = opts.host || ctx.config.host || '127.0.0.1';
-  const port = Number(opts.port || ctx.config.port || 7331);
-  const oauth = new OAuthStore();
-  ctx.oauthEnabled = true;
-  ctx.oauth = oauth;
+  const host = opts.host ?? ctx.config.host ?? '127.0.0.1';
+  const port = Number(opts.port ?? ctx.config.port ?? 7331);
+  if(!['127.0.0.1','::1'].includes(host)||!Number.isInteger(port)||port<0||port>65535)throw Error('HTTP listener must be loopback');
+  if(ctx.config.auth?.mode==='none')throw Error('Unauthenticated HTTP is disabled');
+  const configuredBase=opts.publicBaseUrl??ctx.config.auth?.publicBaseUrl;
+  let base=configuredBase?canonicalBase(configuredBase):null;
+  if(!base&&port===0&&!opts.oauthFile)throw Error('Ephemeral listener requires isolated OAuth state');
+  let oauth;
   const sessions = new Map();
   const approvalAttempts = new Map();
-
-  const isAuthorized = (req) => {
-    const h = String(req.headers.authorization || '');
-    if (ctx.security.verifyBearer(h)) return 'static';
-    const m = /^Bearer\s+(\S+)$/i.exec(h);
-    if (m && oauth.validate(m[1])) return 'oauth';
-    if ((ctx.config.auth && ctx.config.auth.mode) === 'none') return 'none';
+  const profile=ctx.config.auth?.oauthAllowedTools??['ark_runtime_capabilities'];
+  if(ctx.config.auth?.oauthFullAccess!==true && (!Array.isArray(profile)||profile.some(n=>typeof n!=='string'||!registry.isOAuthSafe(n))))throw Error('OAuth profile contains a tool not reviewed for limited OAuth; owner-equivalent access requires explicit full-access mode');
+  const allowedTools=ctx.config.auth?.oauthFullAccess===true?null:new Set(profile);
+  const ownerAuthorized=req=>ctx.security.verifyBearer(String(req.headers.authorization||''))||
+    ctx.security.verifyBearer('Bearer '+String(req.headers['x-upcm-token']||''));
+  const isAuthorized = req => {
+    const h=String(req.headers.authorization||'');
+    if(ctx.security.verifyBearer(h))return {kind:'owner',key:crypto.createHash('sha256').update(h).digest('hex')};
+    const m=/^Bearer\s+(\S+)$/i.exec(h);
+    if(m&&oauth.validate(m[1],base+'/mcp'))return {kind:'oauth',key:crypto.createHash('sha256').update(m[1]).digest('hex')};
     return null;
   };
-
-  const panelAuthorized = (req) => {
-    if (isAuthorized(req)) return true;
-    const h = String(req.headers['x-upcm-token'] || '');
-    if (h && (h === ctx.security.token)) return true;
-    const url = new URL(req.url, 'http://localhost');
-    const q = url.searchParams.get('token');
-    return !!(q && q === ctx.security.token);
-  };
+  const panelAuthorized = ownerAuthorized;
 
   const challenge = (res, req) => {
-    const meta = `${baseUrl(req)}/.well-known/oauth-protected-resource/mcp`;
+    const meta = `${base}/.well-known/oauth-protected-resource/mcp`;
     res.writeHead(401, {
       'content-type': 'application/json; charset=utf-8',
       'www-authenticate': `Bearer realm="universal-pc-mcp", resource_metadata="${meta}"`,
@@ -106,28 +99,39 @@ export async function startHttpServer(ctx, registry, opts = {}) {
     res.end(JSON.stringify({ error: 'unauthorized', error_description: 'Bearer token or OAuth access token required' }));
   };
 
-  async function handleMcp(req, res, parsedBody) {
-    const sid = req.headers['mcp-session-id'];
-    let transport = sid ? sessions.get(String(sid)) : null;
-    if (!transport) {
-      transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: () => crypto.randomUUID(),
-        onsessioninitialized: (id) => { sessions.set(id, transport); },
-        enableJsonResponse: true,
+  async function handleMcp(req,res,parsedBody,auth) {
+    const sid=req.headers['mcp-session-id'];
+    let entry=sid?sessions.get(String(sid)):null;
+    if(sid&&(!entry||entry.key!==auth.key||entry.kind!==auth.kind))return sendJson(res,404,{error:'unknown_session'});
+    if(!entry){
+      if(req.method!=='POST'||parsedBody?.method!=='initialize')return sendJson(res,400,{error:'initialization_required'});
+      if(sessions.size>=64)return sendJson(res,503,{error:'session_limit'});
+      const transport=new StreamableHTTPServerTransport({
+        sessionIdGenerator:()=>crypto.randomUUID(),
+        onsessioninitialized:id=>sessions.set(id,{transport,key:auth.key,kind:auth.kind}),
+        enableJsonResponse:true,
       });
-      transport.onclose = () => {
-        if (transport.sessionId) sessions.delete(transport.sessionId);
-      };
-      const server = createMcpServer(registry, ctx);
+      transport.onclose=()=>{if(transport.sessionId)sessions.delete(transport.sessionId);};
+      const server=createMcpServer(registry,ctx,{allowedTools:auth.kind==='oauth'?allowedTools:null});
       await server.connect(transport);
+      entry={transport,key:auth.key,kind:auth.kind};
     }
-    await transport.handleRequest(req, res, parsedBody);
+    await entry.transport.handleRequest(req,res,parsedBody);
   }
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const p = url.pathname;
     const origin = req.headers.origin;
+    const localHost=host==='::1'?'[::1]':host;
+    const localOrigin='http://'+localHost+':'+server.address().port;
+    const hosts=new Set([new URL(base).host,new URL(localOrigin).host]);
+    if(!hosts.has(String(req.headers.host||'').toLowerCase()))return sendJson(res,403,{error:'invalid_host'});
+    if(origin&&origin!==base&&origin!==localOrigin)return sendJson(res,403,{error:'invalid_origin'});
+    res.setHeader('cache-control','no-store');
+    res.setHeader('referrer-policy','no-referrer');
+    res.setHeader('x-content-type-options','nosniff');
+    res.setHeader('x-frame-options','DENY');
     if (origin) {
       res.setHeader('access-control-allow-origin', origin);
       res.setHeader('vary', 'Origin');
@@ -140,16 +144,12 @@ export async function startHttpServer(ctx, registry, opts = {}) {
     try {
       if (p === '/health' && req.method === 'GET') {
         return sendJson(res, 200, {
-          status: ctx.security.stopped() ? 'stopped-by-switch' : 'ok',
-          name: 'Universal PC MCP', version: VERSION, pid: process.pid,
-          uptime_sec: Math.round((Date.now() - registry.startedAt) / 1000),
-          stop_active: ctx.security.stopped(), oauth: oauth.stats(), tasks: ctx.tasks.summary(),
+          status: 'ok',
         });
       }
 
       // ---- OAuth discovery ----
       if ((p === '/.well-known/oauth-protected-resource' || p === '/.well-known/oauth-protected-resource/mcp') && req.method === 'GET') {
-        const base = baseUrl(req);
         return sendJson(res, 200, {
           resource: `${base}/mcp`,
           authorization_servers: [base],
@@ -158,7 +158,6 @@ export async function startHttpServer(ctx, registry, opts = {}) {
         });
       }
       if (p === '/.well-known/oauth-authorization-server' && req.method === 'GET') {
-        const base = baseUrl(req);
         return sendJson(res, 200, {
           issuer: base,
           authorization_endpoint: `${base}/oauth/authorize`,
@@ -192,7 +191,7 @@ export async function startHttpServer(ctx, registry, opts = {}) {
         const errors = [];
         if (!client) errors.push('Unknown client_id (dynamic registration required first).');
         if (client && !client.redirect_uris.includes(redirectUri)) errors.push('redirect_uri is not registered.');
-        if (!challengeStr || method !== 'S256') errors.push('PKCE with code_challenge_method=S256 is required.');
+        try{oauth.checkRequest({client_id:clientId,redirect_uri:redirectUri,code_challenge:challengeStr,code_challenge_method:method,resource,scope});if(q.get('response_type')!=='code')throw Error('response_type must be code');}catch(e){errors.push(e.message);}
         oauthLog('authorize', { client: String(clientId).slice(0, 8), challenge: !!challengeStr, errors, ua: String(req.headers['user-agent'] || '').slice(0, 100) });
         if (errors.length) return sendHtml(res, 400, `<h1>OAuth error</h1><ul>${errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>`);
         const html = `<!doctype html><html><head><meta charset="utf-8"><title>Authorize Universal PC MCP</title>
@@ -203,7 +202,7 @@ code{background:#171a21;padding:2px 6px;border-radius:4px}.muted{color:#8a93a3;f
 <body><h1>Authorize Universal PC MCP</h1>
 <p>Client: <b>${esc(client.client_name)}</b> (<code>${esc(clientId)}</code>)</p>
 <p>Redirect: <code>${esc(redirectUri)}</code></p>
-<p class="muted">This grants the client full access to the tools allowed by this server. Only approve if you started this request.</p>
+<p class="muted">This grants the configured OAuth tool profile. Full-access mode runs with the workstation user's privileges. Only approve a request you initiated.</p>
 <form method="post" action="/oauth/approve">
 <input type="hidden" name="client_id" value="${esc(clientId)}">
 <input type="hidden" name="redirect_uri" value="${esc(redirectUri)}">
@@ -221,13 +220,15 @@ code{background:#171a21;padding:2px 6px;border-radius:4px}.muted{color:#8a93a3;f
       if (p === '/oauth/approve' && req.method === 'POST') {
         const ip = req.socket.remoteAddress || 'unknown';
         const now = Date.now();
+        for(const [key,value] of approvalAttempts)if(value.reset<now)approvalAttempts.delete(key);
+        if(!approvalAttempts.has(ip)&&approvalAttempts.size>=1024)return sendHtml(res,429,'Too many attempts');
         const rec = approvalAttempts.get(ip) || { count: 0, reset: now + 60000 };
         if (now > rec.reset) { rec.count = 0; rec.reset = now + 60000; }
         rec.count++;
         approvalAttempts.set(ip, rec);
         if (rec.count > 20) return sendHtml(res, 429, '<h1>Too many attempts</h1>');
         const form = readFormBody(await readBody(req, 1024 * 1024));
-        const ownerOk = !!form.owner_token && form.owner_token === ctx.security.token;
+        const ownerOk = ctx.security.verifyBearer('Bearer '+String(form.owner_token||''));
         oauthLog('approve', { ok: ownerOk, client: String(form.client_id || '').slice(0, 8), ip: req.socket.remoteAddress, ua: String(req.headers['user-agent'] || '').slice(0, 100) });
         if (!ownerOk) {
           return sendHtml(res, 403, '<h1>Invalid owner token</h1><p>Authorization denied.</p>');
@@ -255,13 +256,13 @@ code{background:#171a21;padding:2px 6px;border-radius:4px}.muted{color:#8a93a3;f
         try {
           if (body.grant_type === 'authorization_code') {
             const tok = oauth.exchangeCode({
-              code: body.code, client_id: body.client_id, redirect_uri: body.redirect_uri, code_verifier: body.code_verifier,
+              code: body.code, client_id: body.client_id, redirect_uri: body.redirect_uri, code_verifier: body.code_verifier,resource:body.resource,
             });
             oauthLog('token', { grant_type: body.grant_type, ok: true, client: String(body.client_id || '').slice(0, 8) });
             return sendJson(res, 200, tok, { 'cache-control': 'no-store', pragma: 'no-cache' });
           }
           if (body.grant_type === 'refresh_token') {
-            const tok = oauth.refresh({ refresh_token: body.refresh_token, client_id: body.client_id });
+            const tok = oauth.refresh({ refresh_token: body.refresh_token, client_id: body.client_id,resource:body.resource });
             oauthLog('token', { grant_type: body.grant_type, ok: true, client: String(body.client_id || '').slice(0, 8) });
             return sendJson(res, 200, tok, { 'cache-control': 'no-store', pragma: 'no-cache' });
           }
@@ -340,6 +341,9 @@ code{background:#171a21;padding:2px 6px;border-radius:4px}.muted{color:#8a93a3;f
       if (p === '/api/token/rotate' && req.method === 'POST') {
         if (!panelAuthorized(req)) return sendJson(res, 401, { error: 'unauthorized' });
         const t = ctx.security.rotateToken();
+        oauth.revokeAll();
+        for(const entry of sessions.values())try{await entry.transport.close()}catch{}
+        sessions.clear();
         ctx.security.audit({ tool: 'panel.rotate_token', args: {}, ok: true });
         return sendJson(res, 200, { token: t, warning: 'Store it now; it is not shown again.' });
       }
@@ -350,7 +354,7 @@ code{background:#171a21;padding:2px 6px;border-radius:4px}.muted{color:#8a93a3;f
           return sendJson(res, 405, { error: 'method_not_allowed' });
         }
         const authKind = isAuthorized(req);
-        oauthLog('mcp', { method: req.method, authorized: !!authKind, kind: authKind || 'none', ua: String(req.headers['user-agent'] || '').slice(0, 100) });
+        oauthLog('mcp', { method: req.method, authorized: !!authKind, kind: authKind?.kind || 'none', ua: String(req.headers['user-agent'] || '').slice(0, 100) });
         if (!authKind) return challenge(res, req);
         let parsedBody;
         if (req.method === 'POST') {
@@ -361,7 +365,7 @@ code{background:#171a21;padding:2px 6px;border-radius:4px}.muted{color:#8a93a3;f
             }
           }
         }
-        return await handleMcp(req, res, parsedBody);
+        return await handleMcp(req,res,parsedBody,authKind);
       }
 
       if (p === '/' || p === '/panel' || p === '/panel/') {
@@ -377,16 +381,24 @@ code{background:#171a21;padding:2px 6px;border-radius:4px}.muted{color:#8a93a3;f
     }
   });
 
+  server.requestTimeout=30000;server.headersTimeout=10000;server.maxHeadersCount=64;
   await new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(port, host, () => resolve());
+    server.listen(port,host,()=>{
+      try{
+        const actual=server.address().port;
+        base=base||canonicalBase('http://'+(host==='::1'?'[::1]':host)+':'+actual);
+        oauth=new OAuthStore({file:opts.oauthFile,resource:base+'/mcp'});
+        ctx.oauthEnabled=true;ctx.oauth=oauth;resolve();
+      }catch(e){server.close();reject(e);}
+    });
   });
 
   const close = async () => {
-    for (const t of sessions.values()) { try { await t.close(); } catch { /* ignore */ } }
+    for (const t of sessions.values()) { try { await t.transport.close(); } catch { /* ignore */ } }
     sessions.clear();
     await new Promise((resolve) => server.close(() => resolve()));
   };
 
-  return { server, close, url: `http://${host}:${port}`, oauth };
+  return {server,close,url:base,oauth};
 }

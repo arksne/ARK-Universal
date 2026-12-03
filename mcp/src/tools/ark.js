@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { S, P } from '../registry.js';
 import { ok } from '../core/result.js';
 import { PKG_ROOT, err, hashFile, runProcess } from '../core/util.js';
@@ -20,7 +21,7 @@ export function register(registry, ctx) {
   const runtime = path.resolve(PKG_ROOT,'..','engine','ark-universal-2.1.0','runtime','ark_v20.py');
   const python = process.env.ARK_PYTHON || path.resolve(PKG_ROOT,'..','.venv','Scripts','python.exe');
   registry.addAll([
-    {name:'ark_runtime_capabilities',group:'ark',description:'Discover actual ARK 3.0 runtime operations and Blender workers. Read before executing an ARK job.',annotations:{readOnlyHint:true},inputSchema:S(),handler:async()=>{
+    {name:'ark_runtime_capabilities',oauthSafe:true,group:'ark',description:'Discover actual ARK 3.0 runtime operations and Blender workers. Read before executing an ARK job.',annotations:{readOnlyHint:true},inputSchema:S(),handler:async()=>{
       const r=await runProcess(python,['-B','-c','import sys,json;sys.path.insert(0,sys.argv[1]);import ark_v20;print(json.dumps(ark_v20.caps()))',path.dirname(runtime)],{timeoutMs:30000});
       if(r.code!==0)throw err('ARK_RUNTIME_UNAVAILABLE',String(r.stderr).slice(-2000));
       return ok(JSON.parse(r.stdout.trim()));
@@ -29,11 +30,15 @@ export function register(registry, ctx) {
       if(args.confirmed!==true)throw err('INVALID_PARAMS','Explicit confirmation required');
       const j=ctx.security.resolve(args.job,{mustExist:true});
       if(path.extname(j)!=='.json'||fs.statSync(j).size>1048576)throw err('INVALID_PARAMS','JSON job required, <=1MB');
-      const d=JSON.parse(fs.readFileSync(j,'utf8').replace(/^\uFEFF/,''));
-      if(typeof d.operation!=='string'||typeof d.output!=='string'||path.isAbsolute(d.output))throw err('INVALID_PARAMS','operation and relative output required');
+      const bytes=fs.readFileSync(j);
+      let d;try{d=JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/,''));}catch{throw err('INVALID_PARAMS','Malformed JSON job');}
+      const sha=crypto.createHash('sha256').update(bytes).digest('hex');
+      if(!d||typeof d.operation!=='string'||typeof d.output!=='string'||path.isAbsolute(d.output))throw err('INVALID_PARAMS','operation and relative output required');
       const out=ctx.security.resolve(path.resolve(path.dirname(j),d.output),{write:true});
       if(!out.startsWith(path.dirname(j)+path.sep)||fs.existsSync(out))throw err('INVALID_PARAMS','new project-local output required');
-      const t=await ctx.tasks.start({command:python,args:['-B',runtime,j],cwd:path.dirname(j),name:'ARK runtime '+d.operation,kind:'ark_runtime',env:{PYTHONDONTWRITEBYTECODE:'1'}});
+      const pre=await runProcess(python,['-B',runtime,j,'--validate','--expect-sha256',sha],{cwd:path.dirname(j),timeoutMs:30000,maxBuffer:262144});
+      if(pre.code!==0)throw err('INVALID_PARAMS','Runtime preflight: '+String(pre.stderr||pre.stdout).slice(-2000));
+      const t=await ctx.tasks.start({command:python,args:['-B',runtime,j,'--expect-sha256',sha],cwd:path.dirname(j),name:'ARK runtime '+d.operation,kind:'ark_runtime',env:{PYTHONDONTWRITEBYTECODE:'1'}});
       return ok({task_id:t.id,status:t.status,report:out},{task_id:t.id});
     }},
     ...['run','resume'].map(command=>({

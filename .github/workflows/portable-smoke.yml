@@ -26,5 +26,9 @@ jobs:
           ./ark.ps1 test
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:ARK_PYTHON = "$PWD/.venv/Scripts/python.exe"
+          & $env:ARK_PYTHON -m pip check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm --prefix mcp test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node mcp/tests/ark_runtime_test.mjs
           exit $LASTEXITCODE

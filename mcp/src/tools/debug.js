@@ -24,7 +24,7 @@ class CdpClient {
       const timer = setTimeout(() => { try { ws.close(); } catch { /* ignore */ } reject(new Error('CDP connect timeout')); }, timeoutMs);
       ws.onopen = () => { clearTimeout(timer); resolve(); };
       ws.onerror = () => { clearTimeout(timer); reject(new Error(`CDP WebSocket error: ${this.url}`)); };
-      ws.onclose = () => { this.closed = true; };
+      ws.onclose = () => { this.closed = true; for(const p of this.pending.values())p.reject(new Error('Inspector disconnected'));this.pending.clear(); };
       ws.onmessage = (ev) => {
         let msg;
         try { msg = JSON.parse(ev.data); } catch { return; }
@@ -121,39 +121,37 @@ function analyzeCrashText(text) {
   return out;
 }
 
-async function readCrashInput(args) {
-  if (args.text) return String(args.text);
-  if (args.task_id) {
-    const meta = (await import('../core/util.js')).readJsonSync(path.join(STATE_DIR, 'tasks', args.task_id, 'meta.json'), null);
-    if (!meta) throw err('TASK_NOT_FOUND', `Unknown task: ${args.task_id}`);
-    const files = [path.join(STATE_DIR, 'tasks', args.task_id, 'stderr.log'), path.join(STATE_DIR, 'tasks', args.task_id, 'stdout.log')];
-    const parts = [];
-    for (const f of files) if (fs.existsSync(f)) parts.push(fs.readFileSync(f, 'utf8'));
-    return parts.join('\n');
-  }
-  if (args.path) {
-    const abs = args.path ? path.resolve(String(args.path)) : null;
-    if (!abs || !fs.existsSync(abs)) throw err('FILE_NOT_FOUND', `File not found: ${args.path}`);
-    const buf = fs.readFileSync(abs);
-    return buf.toString('utf8').slice(0, 2 * 1024 * 1024);
-  }
-  throw err('INVALID_PARAMS', 'Provide text, path or task_id');
+async function readCrashInput(args,ctx) {
+ const cap=2*1024*1024;
+ if(typeof args.text==='string'){
+  if(Buffer.byteLength(args.text)>cap)throw err('INVALID_PARAMS','Crash text exceeds budget');
+  return args.text;
+ }
+ if(args.task_id){
+  if(!ctx.tasks.get(args.task_id))throw err('TASK_NOT_FOUND','Unknown task');
+  return ['stderr','stdout'].map(stream=>ctx.tasks.readOutput(args.task_id,stream,0,cap/2).text).join('\n');
+ }
+ if(args.path){
+  const abs=ctx.security.resolve(args.path,{mustExist:true});
+  if(!fs.statSync(abs).isFile())throw err('INVALID_PARAMS','Regular log file required');
+  const fd=fs.openSync(abs,'r');try{const b=Buffer.alloc(cap);return b.subarray(0,fs.readSync(fd,b,0,cap,0)).toString('utf8')}finally{fs.closeSync(fd)}
+ }
+ throw err('INVALID_PARAMS','Provide text, path or task_id');
 }
-
 export function register(registry, ctx) {
   const tools = [];
 
   tools.push({
     name: 'analyze_crash', group: 'debug', description: 'Analyze a crash log/stack trace and extract error type, message and frames.', annotations: { readOnlyHint: true },
     inputSchema: S({ path: P.string('Log/dump file'), text: P.string('Raw text'), task_id: P.string('Task id whose stderr/stdout to analyze') }),
-    handler: async (args) => ok(analyzeCrashText(await readCrashInput(args))),
+    handler: async (args) => ok(analyzeCrashText(await readCrashInput(args,ctx))),
   });
 
   tools.push({
     name: 'inspect_stacktrace', group: 'debug', description: 'Parse stack frames from text or a file.', annotations: { readOnlyHint: true },
     inputSchema: S({ path: P.string('File'), text: P.string('Raw text'), task_id: P.string('Task id'), limit: P.integer('Max frames (default 50)') }),
     handler: async (args) => {
-      const text = await readCrashInput(args);
+      const text = await readCrashInput(args,ctx);
       const frames = parseStack(text).slice(0, Math.min(Number(args.limit) || 50, 500));
       return ok({ count: frames.length, frames });
     },
@@ -174,7 +172,10 @@ export function register(registry, ctx) {
     name: 'attach_debugger', group: 'debug', description: 'Attach to a Node.js inspector (CDP) by ws_url or pid/port (default 9229).', annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: S({ ws_url: P.string('WebSocket debugger URL'), pid: P.integer('Node process pid'), port: P.integer('Inspector port (default 9229)') }),
     handler: async (args) => {
+      if(ctx.config.debug?.enabled!==true)throw err('DEBUG_DISABLED','Debugger attach requires explicit local owner configuration');
       const url = args.ws_url || await findWsUrl(Number(args.port) || 9229);
+      let u;try{u=new URL(url)}catch{throw err('INVALID_PARAMS','Invalid inspector URL')}
+      if(u.protocol!=='ws:'||!['127.0.0.1','localhost','[::1]'].includes(u.hostname)||u.username||u.password||u.hash)throw err('INVALID_PARAMS','Loopback inspector required');
       if (dbg.client) { dbg.client.close(); dbg.client = null; }
       const c = new CdpClient(url);
       await c.connect();

@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {
   PKG_ROOT, STATE_DIR, ensureDirSync, readJsonSync, writeJsonAtomicSync,
-  nowIso, err, isSubPath, expandUserPath, redact,
+  nowIso, err, isSubPath, expandUserPath,
 } from './util.js';
 
 const CONFIG_PATH = path.join(PKG_ROOT, 'config.json');
@@ -19,14 +19,16 @@ function realpathDeep(p) {
     try {
       const real = fs.realpathSync.native(cur);
       return rest.length ? path.join(real, ...rest) : real;
-    } catch {
+    } catch (e) {
+      if(e.code!=='ENOENT')throw err('INVALID_PATH','Cannot resolve path safely');
+      try { if(fs.lstatSync(cur).isSymbolicLink())throw err('INVALID_PATH','Broken link'); } catch (x) { if(x.code!=='ENOENT')throw x; }
       const parent = path.dirname(cur);
-      if (parent === cur) return p;
+      if (parent === cur) throw err('INVALID_PATH','Unresolved path root');
       rest.unshift(path.basename(cur));
       cur = parent;
     }
   }
-  return p;
+  throw err('INVALID_PATH','Path resolution depth exceeded');
 }
 
 function normForCompare(p) {
@@ -41,6 +43,7 @@ export class Security {
     ensureDirSync(STATE_DIR);
     ensureDirSync(SECRETS_DIR);
     this.stopFile = path.join(STATE_DIR, 'STOP');
+    this.auditPath=AUDIT_PATH;
     this.token = this.loadToken();
     this.roots = [];
     this.reloadRoots();
@@ -90,29 +93,31 @@ export class Security {
 
   audit(entry) {
     if (!(this.config.audit && this.config.audit.enabled)) return;
+    const auditPath=this.auditPath||AUDIT_PATH;
     try {
-      ensureDirSync(STATE_DIR);
+      ensureDirSync(path.dirname(auditPath));
       const maxBytes = Number(this.config.audit.maxBytes) || 8 * 1024 * 1024;
       try {
-        const st = fs.statSync(AUDIT_PATH);
+        const st = fs.statSync(auditPath);
         if (st.size > maxBytes) {
-          const rotated = `${AUDIT_PATH}.${Date.now()}.old`;
-          fs.renameSync(AUDIT_PATH, rotated);
-          const dir = path.dirname(AUDIT_PATH);
+          const rotated = `${auditPath}.${Date.now()}.old`;
+          fs.renameSync(auditPath, rotated);
+          const dir = path.dirname(auditPath);
           const olds = fs.readdirSync(dir).filter((f) => f.startsWith('audit.jsonl.') && f.endsWith('.old')).sort();
           while (olds.length > 3) fs.unlinkSync(path.join(dir, olds.shift()));
         }
       } catch { /* no log yet */ }
-      const line = JSON.stringify({ ts: nowIso(), pid: process.pid, ...redact(entry) });
-      fs.appendFileSync(AUDIT_PATH, line + '\n', 'utf8');
+      const line = JSON.stringify({ts:nowIso(),pid:process.pid,tool:String(entry.tool||'').slice(0,120),ok:entry.ok===true,error_code:typeof entry.error_code==='string'&&/^[A-Z0-9_]{1,80}$/.test(entry.error_code)?entry.error_code:null,duration_ms:entry.duration_ms||0});
+      fs.appendFileSync(auditPath, line + '\n', 'utf8');
     } catch { /* auditing must never break a tool call */ }
   }
 
   readAuditTail(limit = 100, offset = 0) {
+    const auditPath=this.auditPath||AUDIT_PATH;
     try {
-      const lines = fs.readFileSync(AUDIT_PATH, 'utf8').trim().split(/\r?\n/).filter(Boolean);
+      const lines = fs.readFileSync(auditPath, 'utf8').trim().split(/\r?\n/).filter(Boolean);
       const slice = lines.slice(Math.max(0, lines.length - limit - offset), lines.length - offset);
-      return { total: lines.length, entries: slice.map((l) => { try { return JSON.parse(l); } catch { return { raw: l }; } }) };
+      return {total:lines.length,entries:slice.flatMap(l=>{try{const e=JSON.parse(l);return [{ts:e.ts,pid:e.pid,tool:e.tool,ok:e.ok===true,error_code:e.error_code,duration_ms:e.duration_ms}];}catch{return [];}})};
     } catch { return { total: 0, entries: [] }; }
   }
 
@@ -126,12 +131,11 @@ export class Security {
 
   assertNotDenied(absPath, mode) {
     const n = normForCompare(absPath);
-    const list = mode === 'read'
-      ? [...(this.config.denyReadPaths || [])]
-      : [...(this.config.denyReadPaths || [])];
+    const list = [...(this.config.denyReadPaths || []),SECRETS_DIR,STATE_DIR,CONFIG_PATH];
     for (const d of list) {
-      const dn = normForCompare(expandUserPath(d));
-      if (n === dn || n.startsWith(dn + '\\')) {
+      const raw=path.resolve(expandUserPath(d));
+      const names=[normForCompare(raw),normForCompare(realpathDeep(raw))];
+      if(names.some(dn=>n===dn||n.startsWith(dn+'\\')||(mode==='write'&&dn.startsWith(n+'\\')))) {
         throw err('PATH_DENIED', `Access to protected path is denied: ${absPath}`);
       }
     }
@@ -141,8 +145,9 @@ export class Security {
     if (this.config.allowSystemWrite) return;
     const n = normForCompare(absPath);
     for (const p of this.config.protectedWritePaths || []) {
-      const pn = normForCompare(expandUserPath(p));
-      if (n === pn || n.startsWith(pn + '\\')) {
+      const raw=path.resolve(expandUserPath(p));
+      const names=[normForCompare(raw),normForCompare(realpathDeep(raw))];
+      if(names.some(pn=>n===pn||n.startsWith(pn+'\\')||pn.startsWith(n+'\\'))) {
         throw err('PATH_PROTECTED', `Writing to protected system path is not allowed: ${absPath}. Set allowSystemWrite=true in config.json to override.`);
       }
     }
@@ -154,19 +159,32 @@ export class Security {
       throw err('INVALID_PATH', 'path must be a non-empty string');
     }
     const expanded = expandUserPath(rawPath);
+    // Reject device/UNC paths, ADS, DOS devices and Win32 ambiguous components.
+    if (expanded.includes('\0') || /^[\\/]{2}/.test(expanded) || /^[a-z]:[^\\/]/i.test(expanded) || expanded.replace(/^[a-z]:/i,'').includes(':') ||
+        expanded.split(/[\\/]/).some(c=>c!=='.'&&c!=='..'&&(/[. ]$/.test(c)||/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(c)))) throw err('INVALID_PATH','Ambiguous or device path');
     const abs = path.resolve(expanded);
-    if (abs.startsWith('\\\\?\\') || abs.startsWith('\\\\.\\')) {
-      throw err('INVALID_PATH', 'Windows device paths are not allowed');
-    }
-    this.assertInRoots(abs);
+    const real = this.assertInRoots(abs);
     this.assertNotDenied(abs, write ? 'write' : 'read');
-    if (write) this.assertWritable(abs);
-    if (mustExist) {
-      let exists = false;
-      try { exists = fs.existsSync(abs); } catch { exists = false; }
-      if (!exists) throw err('NOT_FOUND', `Path does not exist: ${abs}`);
+    this.assertNotDenied(real, write ? 'write' : 'read');
+    if (write) { this.assertWritable(abs);this.assertWritable(real); }
+    if (mustExist && !fs.existsSync(real)) throw err('NOT_FOUND','Path does not exist');
+    if(fs.existsSync(real)){const st=fs.statSync(real);if(st.isFile()&&st.nlink>1)throw err('PATH_DENIED','Hardlinked file is not supported');}
+    return real;
+  }
+
+  // For bulk file tools: fail closed if any descendant is protected or a link.
+  assertTree(rawPath,{write=false,maxEntries=20000}={}) {
+    const root=this.resolve(rawPath,{write,mustExist:true});
+    const stack=[root];let count=0;
+    while(stack.length){
+      const p=stack.pop();
+      if(++count>maxEntries)throw err('PATH_BUDGET','Tree entry budget exceeded');
+      this.resolve(p,{write,mustExist:true});
+      const st=fs.lstatSync(p);
+      if(st.isSymbolicLink() || (st.isFile()&&st.nlink>1))throw err('PATH_DENIED','Linked tree entries are not supported');
+      if(st.isDirectory())for(const name of fs.readdirSync(p))stack.push(path.join(p,name));
     }
-    return abs;
+    return root;
   }
 
   resolveDir(rawPath, opts = {}) {

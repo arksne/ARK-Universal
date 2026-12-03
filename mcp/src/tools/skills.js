@@ -48,12 +48,12 @@ export function register(registry, ctx) {
     {
       name: 'skill_route',
       group: 'skills',
-      description: 'Route a natural-language 3D/Blender task (RU or EN) to mandatory + specialized skills with reasons.',
+      description: 'Route a natural-language ARK task (RU or EN) to mandatory + specialized skills with reasons.',
       annotations: { readOnlyHint: true },
-      inputSchema: S({ query: P.string('Task description'), max_skills: P.integer('Max skills (default 10)') }, ['query']),
+      inputSchema: S({ query: P.string('Task description'), max_skills: P.integer('Max skills (default 10)',{minimum:1,maximum:110}), domain: P.string('Explicit domain',{enum:['3d','engineering','research','data','roblox','general']}) }, ['query']),
       handler: async (args) => {
         await engine().ensureIndex();
-        return ok(router().route(args.query, { maxSkills: args.max_skills }));
+        return ok(router().route(args.query, { maxSkills: args.max_skills, domain: args.domain }));
       },
     },
     {

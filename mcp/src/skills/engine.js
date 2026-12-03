@@ -242,7 +242,7 @@ export class SkillEngine {
     let used = 0;
     for (const name of names) {
       const s = await this.load(name);
-      if (used + s.bytes > maxBytes && out.length > 0) {
+      if (used + s.bytes > maxBytes) {
         out.push({ name, skipped: true, reason: 'preflight byte budget reached; call skill_load', bytes: s.bytes });
         continue;
       }

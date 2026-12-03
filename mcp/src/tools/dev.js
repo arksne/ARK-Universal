@@ -54,6 +54,14 @@ async function runTaskWait(ctx, { command, args, cwd, name, timeoutMs = 300000, 
 export function register(registry, ctx) {
   const tools = [];
   const dirParam = { path: P.string('Project directory') };
+  const readManifest=(dir,file)=>{
+    const p=ctx.security.resolve(path.join(dir,file),{mustExist:true});
+    const st=fs.statSync(p);
+    if(!st.isFile()||st.size>1024*1024)throw err('MANIFEST_LIMIT','Manifest must be a regular file <=1 MiB');
+    return fs.readFileSync(p,'utf8');
+  };
+  const pkgManifest=dir=>JSON.parse(readManifest(dir,'package.json').replace(/^\uFEFF/,''));
+
 
   tools.push({
     name: 'detect_project_type',
@@ -81,13 +89,13 @@ export function register(registry, ctx) {
       const type = detectType(dir);
       const result = { path: dir, type };
       if (type === 'node') {
-        const pkg = readJsonSync(path.join(dir, 'package.json'), {});
+        const pkg = pkgManifest(dir);
         result.name = pkg.name; result.version = pkg.version; result.scripts = Object.keys(pkg.scripts || {});
         result.dependencies = Object.keys(pkg.dependencies || {}).length;
         result.dev_dependencies = Object.keys(pkg.devDependencies || {}).length;
         result.package_manager = pkgManager(dir);
       } else if (type === 'rust') {
-        const cargo = fs.readFileSync(path.join(dir, 'Cargo.toml'), 'utf8');
+        const cargo = readManifest(dir,'Cargo.toml');
         result.package = /name\s*=\s*"([^"]+)"/.exec(cargo)?.[1] || null;
       } else if (type === 'python') {
         result.has_pyproject = fs.existsSync(path.join(dir, 'pyproject.toml'));
@@ -95,15 +103,17 @@ export function register(registry, ctx) {
       }
       const exts = {};
       let files = 0;
-      const maxFiles = Math.min(Number(args.max_files) || 20000, 200000);
+      const maxFiles = Math.min(Math.max(1,Number(args.max_files)||20000),200000);
       const stack = [dir];
       while (stack.length && files < maxFiles) {
         const cur = stack.pop();
         let entries = [];
         try { entries = await fsp.readdir(cur, { withFileTypes: true }); } catch { continue; }
         for (const e of entries) {
+          if(files>=maxFiles)break;
           if (e.name === 'node_modules' || e.name === '.git' || e.name === 'target' || e.name === 'dist' || e.name === 'build') continue;
-          const abs = path.join(cur, e.name);
+          const abs = path.join(cur,e.name);
+          try{ctx.security.resolve(abs,{mustExist:true});if(e.isSymbolicLink())continue;}catch{continue;}
           if (e.isDirectory()) stack.push(abs);
           else {
             files++;
@@ -135,11 +145,11 @@ export function register(registry, ctx) {
       const dir = ctx.security.resolveDir(args.path || ctx.security.roots[0]);
       const type = detectType(dir);
       if (type === 'node') {
-        const pkg = readJsonSync(path.join(dir, 'package.json'), {});
+        const pkg = pkgManifest(dir);
         return ok({ type, dependencies: pkg.dependencies || {}, dev_dependencies: pkg.devDependencies || {}, package_manager: pkgManager(dir) });
       }
       if (type === 'rust') {
-        const cargo = fs.readFileSync(path.join(dir, 'Cargo.toml'), 'utf8');
+        const cargo = readManifest(dir,'Cargo.toml');
         const deps = [];
         let section = null;
         for (const line of cargo.split(/\r?\n/)) {
@@ -153,7 +163,7 @@ export function register(registry, ctx) {
       }
       if (type === 'python') {
         const req = path.join(dir, 'requirements.txt');
-        const deps = fs.existsSync(req) ? fs.readFileSync(req, 'utf8').split(/\r?\n/).filter((l) => l && !l.trim().startsWith('#')).map((l) => l.trim()) : [];
+        const deps = fs.existsSync(req) ? readManifest(dir,'requirements.txt').split(/\r?\n/).filter((l) => l && !l.trim().startsWith('#')).map((l) => l.trim()) : [];
         return ok({ type, requirements: deps });
       }
       return ok({ type, note: 'No dependency manifest parser for this project type' });
@@ -198,7 +208,7 @@ export function register(registry, ctx) {
       const timeout = Math.min(Number(args.timeout_ms) || 600000, 1800000);
       let command, argv;
       if (type === 'node') {
-        const pkg = readJsonSync(path.join(dir, 'package.json'), {});
+        const pkg = pkgManifest(dir);
         if (!pkg.scripts || !pkg.scripts.build) return ok({ type, skipped: true, reason: 'package.json has no build script', scripts: Object.keys(pkg.scripts || {}) });
         command = pkgManager(dir); argv = ['run', 'build'];
       } else if (type === 'rust') { command = 'cargo'; argv = ['build']; }
@@ -222,7 +232,7 @@ export function register(registry, ctx) {
       const type = detectType(dir);
       let command, argv;
       if (type === 'node') {
-        const pkg = readJsonSync(path.join(dir, 'package.json'), {});
+        const pkg = pkgManifest(dir);
         const scripts = pkg.scripts || {};
         const script = args.script || (scripts.dev ? 'dev' : scripts.start ? 'start' : null);
         if (!script) throw err('NO_RUN_SCRIPT', 'No dev/start script in package.json');

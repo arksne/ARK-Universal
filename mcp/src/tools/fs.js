@@ -5,9 +5,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { S, P } from '../registry.js';
 import { ok } from '../core/result.js';
+import {applyCheckedPatch} from '../core/patch.js';
 import {
   err, ensureDir, hashFile, hashBuffer, paginateLines, truncateUtf8, isSubPath,
-  readJson, writeJsonAtomic, runProcess, pwshPayload, uid, nowIso, STATE_DIR,
+  readJson, writeJsonAtomic, runProcess, pwshPayload, uid, nowIso, STATE_DIR, PKG_ROOT,
 } from '../core/util.js';
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.svn', '.hg', '__pycache__', '.venv', 'venv', 'dist', 'build', '.next', '.cache', '.gradle', '.idea', '.vs', 'target', 'obj', 'bin']);
@@ -47,7 +48,7 @@ async function writeWithRetry(file, data) {
   throw lastError;
 }
 
-async function walk(root, { recursive = true, maxDepth = 12, maxEntries = 5000, includeDirs = false } = {}) {
+async function walk(root, security, { recursive = true, maxDepth = 12, maxEntries = 5000, includeDirs = false } = {}) {
   const out = [];
   const stack = [{ dir: root, depth: 0 }];
   while (stack.length && out.length < maxEntries) {
@@ -57,6 +58,8 @@ async function walk(root, { recursive = true, maxDepth = 12, maxEntries = 5000, 
     for (const e of entries) {
       if (out.length >= maxEntries) break;
       const abs = path.join(dir, e.name);
+      try {security.resolve(abs,{mustExist:true});}catch{continue;}
+      if(e.isSymbolicLink())continue;
       const isDir = e.isDirectory();
       if (isDir && SKIP_DIRS.has(e.name.toLowerCase())) continue;
       let st = null;
@@ -84,85 +87,13 @@ function globToRegExp(glob) {
   return new RegExp(re + '$', 'i');
 }
 
-function backupIfEnabled(ctx, abs, args = {}) {
-  if (ctx.config.autoBackup === false) return null;
-  if (args.backup === false) return null;
-  try {
-    if (!fs.existsSync(abs)) return null;
-    return ctx.backups.create(abs, { label: path.basename(abs) });
-  } catch { return null; }
-}
-
-async function applyUnifiedDiff(rootDir, patchText, security) {
-  const eol = patchText.includes('\r\n') ? '\r\n' : '\n';
-  const lines = patchText.split(/\r?\n/);
-  let i = 0;
-  const results = [];
-  const norm = (p) => p.replace(/^[ab]\//, '').trim();
-  while (i < lines.length) {
-    if (!lines[i].startsWith('--- ')) { i++; continue; }
-    const oldName = norm(lines[i].slice(4));
-    i++;
-    if (i >= lines.length || !lines[i].startsWith('+++ ')) throw err('PATCH_INVALID', 'Unified diff is missing a +++ header');
-    const newName = norm(lines[i].slice(4));
-    i++;
-    const isNew = oldName === '/dev/null';
-    const isDelete = newName === '/dev/null';
-    const rel = isNew ? newName : oldName;
-    const abs = path.resolve(rootDir, rel);
-    security.resolve(abs, { write: true });
-    const existed = fs.existsSync(abs);
-    const originalBuf = existed ? fs.readFileSync(abs) : Buffer.alloc(0);
-    const originalText = decodeText(originalBuf);
-    const hadTrailingNewline = originalText.endsWith('\n');
-    const out = originalText.length ? originalText.split(/\r?\n/) : [];
-    if (hadTrailingNewline && out.length && out[out.length - 1] === '') out.pop();
-    const hunks = [];
-    while (i < lines.length && lines[i].startsWith('@@')) {
-      const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(lines[i]);
-      if (!m) throw err('PATCH_INVALID', `Bad hunk header: ${lines[i]}`);
-      const oldStart = Math.max(0, parseInt(m[1], 10) - 1);
-      i++;
-      const hunk = [];
-      while (i < lines.length && !lines[i].startsWith('@@') && !lines[i].startsWith('--- ')) {
-        const h = lines[i];
-        if (h.startsWith('\\ No newline')) { i++; continue; }
-        const c = h[0] ?? ' ';
-        hunk.push({ c, text: h.slice(1) });
-        i++;
-      }
-      hunks.push({ oldStart, hunk });
-    }
-    if (!hunks.length) throw err('PATCH_INVALID', `No hunks for ${rel}`);
-    for (const { oldStart, hunk } of hunks) {
-      const oldBlock = hunk.filter((h) => h.c !== '+').map((h) => h.text);
-      const replacement = hunk.filter((h) => h.c !== '-').map((h) => h.text);
-      const matchAt = (start) => {
-        if (start < 0 || start + oldBlock.length > out.length) return false;
-        for (let k = 0; k < oldBlock.length; k++) if (out[start + k] !== oldBlock[k]) return false;
-        return true;
-      };
-      let start = oldStart;
-      if (!matchAt(start)) {
-        let found = -1;
-        for (let s = 0; s <= out.length - oldBlock.length; s++) if (matchAt(s)) { found = s; break; }
-        if (found < 0) throw err('PATCH_CONFLICT', `Hunk does not apply to ${rel} (context not found near line ${oldStart + 1})`);
-        start = found;
-      }
-      out.splice(start, oldBlock.length, ...replacement);
-    }
-    if (isDelete) {
-      if (existed) fs.rmSync(abs, { force: true });
-      results.push({ path: abs, action: 'deleted' });
-      continue;
-    }
-    await ensureDir(path.dirname(abs));
-    const text = out.join(eol);
-    fs.writeFileSync(abs, text, 'utf8');
-    results.push({ path: abs, action: isNew ? 'created' : 'modified', lines: out.length });
-  }
-  if (!results.length) throw err('PATCH_INVALID', 'No file sections found in patch');
-  return results;
+async function backupIfEnabled(ctx, abs, args = {}) {
+  if(ctx.config.autoBackup===false||args.backup===false||!fs.existsSync(abs))return null;
+  try{
+    const receipt=await ctx.backups.create(abs,{label:path.basename(abs)});
+    if(!receipt?.id)throw Error('Missing backup receipt');
+    return receipt;
+  }catch(e){throw err('BACKUP_FAILED','Required backup failed; mutation refused: '+String(e.message||e));}
 }
 
 export function register(registry, ctx) {
@@ -197,6 +128,8 @@ export function register(registry, ctx) {
       const out = [];
       for (const e of entries.slice(0, limit)) {
         const p = path.join(abs, e.name);
+        try{sec.resolve(p,{mustExist:true});}catch{continue;}
+        if(e.isSymbolicLink())continue;
         const st = await statSafe(p);
         out.push({ name: e.name, path: p, type: e.isDirectory() ? 'directory' : (e.isSymbolicLink() ? 'symlink' : 'file'), size: st?.size ?? null, mtime: st?.mtime.toISOString() ?? null });
       }
@@ -215,7 +148,7 @@ export function register(registry, ctx) {
     }, ['path']),
     handler: async (args) => {
       const abs = sec.resolveDir(args.path);
-      const items = await walk(abs, { recursive: args.recursive !== false, maxEntries: Math.min(Number(args.limit) || 1000, 10000) * 3 });
+      const items = await walk(abs, sec, { recursive: args.recursive !== false, maxEntries: Math.min(Number(args.limit) || 1000, 10000) * 3 });
       let files = items.filter((x) => x.type !== 'directory');
       if (args.pattern) {
         const re = globToRegExp(args.pattern);
@@ -317,7 +250,7 @@ export function register(registry, ctx) {
       const st = await statSafe(abs);
       if (st && st.isDirectory()) throw err('IS_DIRECTORY', `Path is a directory: ${abs}`);
       let backup = null;
-      if (st && args.backup !== false) backup = backupIfEnabled(ctx, abs, args);
+      if (st && args.backup !== false) backup = await backupIfEnabled(ctx, abs, args);
       if (args.create_dirs !== false) await ensureDir(path.dirname(abs));
       let buf;
       if (args.base64 != null) buf = Buffer.from(String(args.base64), 'base64');
@@ -337,9 +270,11 @@ export function register(registry, ctx) {
     handler: async (args) => {
       const abs = sec.resolve(args.path, { write: true });
       if (fs.existsSync(abs) && args.overwrite !== true) throw err('FILE_EXISTS', `File already exists: ${abs}`);
+      const existed=fs.existsSync(abs);
+      const backup=await backupIfEnabled(ctx,abs,args);
       await ensureDir(path.dirname(abs));
       await writeWithRetry(abs, String(args.content ?? ''));
-      return ok({ path: abs, created: true });
+      return ok({ path: abs, created: !existed,backup_id:backup?.id??null });
     },
   });
 
@@ -361,7 +296,7 @@ export function register(registry, ctx) {
       const count = text.split(oldStr).length - 1;
       if (count === 0) throw err('OLD_STRING_NOT_FOUND', 'old_string was not found in the file');
       if (count > 1 && !args.replace_all) throw err('AMBIGUOUS_MATCH', `old_string occurs ${count} times; pass replace_all=true or a longer unique string`);
-      const backup = backupIfEnabled(ctx, abs, args);
+      const backup = await backupIfEnabled(ctx, abs, args);
       const updated = args.replace_all ? text.split(oldStr).join(String(args.new_string)) : text.replace(oldStr, String(args.new_string));
       await writeWithRetry(abs, updated);
       return ok({ path: abs, replacements: args.replace_all ? count : 1, backup_id: backup?.id ?? null, bytes: Buffer.byteLength(updated) });
@@ -371,38 +306,13 @@ export function register(registry, ctx) {
   tools.push({
     name: 'apply_patch',
     group: 'filesystem',
-    description: 'Apply a unified diff patch. Tries git apply first, then a built-in applier. Backs up touched files.',
+    description: 'Apply a bounded text-only unified diff in a staging directory; validate all hunks before publishing.',
     annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: S({ patch: P.string('Unified diff text'), cwd: P.string('Base directory for relative paths (default first root)'), base64: P.boolean('Patch is base64-encoded') }, ['patch']),
     handler: async (args) => {
-      const root = args.cwd ? sec.resolveDir(args.cwd) : sec.roots[0];
-      const patchText = args.base64 ? Buffer.from(String(args.patch), 'base64').toString('utf8') : String(args.patch);
-      if (!patchText.trim()) throw err('INVALID_PARAMS', 'patch is empty');
-      const tmpDir = path.join(STATE_DIR, 'tmp');
-      await ensureDir(tmpDir);
-      const patchFile = path.join(tmpDir, `${uid('patch')}.diff`);
-      await fsp.writeFile(patchFile, patchText, 'utf8');
-      // validate every target path upfront
-      for (const line of patchText.split(/\r?\n/)) {
-        const m = /^\+\+\+ (?:b\/)?(.+)$/.exec(line);
-        if (m && m[1].trim() !== '/dev/null') sec.resolve(path.resolve(root, m[1].trim()), { write: true });
-      }
-      const touched = new Set();
-      for (const line of patchText.split(/\r?\n/)) {
-        const m = /^\+\+\+ (?:b\/)?(.+)$/.exec(line);
-        if (m && m[1].trim() !== '/dev/null') touched.add(path.resolve(root, m[1].trim()));
-      }
-      for (const f of touched) backupIfEnabled(ctx, f, args);
-      let applied = null;
-      try {
-        const r = await runProcess('git', ['apply', '--whitespace=nowarn', '--unsafe-paths', patchFile], { cwd: root, timeoutMs: 60000 });
-        if (r.code === 0) applied = { method: 'git apply', files: [...touched] };
-      } catch { /* fall through */ }
-      if (!applied) {
-        const results = await applyUnifiedDiff(root, patchText, sec);
-        applied = { method: 'built-in', files: results.map((r) => r.path), details: results };
-      }
-      return ok(applied);
+      const root=sec.resolveDir(args.cwd||sec.roots[0]);
+      const patchText=args.base64?Buffer.from(String(args.patch),'base64').toString('utf8'):String(args.patch);
+      return ok(await applyCheckedPatch(root,patchText,sec,p=>backupIfEnabled(ctx,p,args)));
     },
   });
 
@@ -428,10 +338,14 @@ export function register(registry, ctx) {
     handler: async (args) => {
       const src = sec.resolve(args.source, { mustExist: true });
       const dst = sec.resolve(args.destination, { write: true });
+      if(isSubPath(src,dst)||isSubPath(dst,src))throw err('INVALID_PARAMS','Source and destination overlap');
+      sec.assertTree(src);
+      if(fs.existsSync(dst))sec.assertTree(dst,{write:true});
       const st = await fsp.stat(src);
+      if(st.isDirectory()&&args.recursive===false)throw err('IS_DIRECTORY','Use recursive=true to copy a directory');
       if (fs.existsSync(dst)) {
         if (args.overwrite !== true) throw err('DEST_EXISTS', `Destination exists: ${dst}`);
-        backupIfEnabled(ctx, dst, args);
+        await backupIfEnabled(ctx, dst, args);
         if (fs.statSync(dst).isDirectory()) await fsp.rm(dst, { recursive: true, force: true });
         else await fsp.rm(dst, { force: true });
       }
@@ -451,11 +365,13 @@ export function register(registry, ctx) {
     annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: S({ source: P.string('Source path'), destination: P.string('Destination path'), overwrite: P.boolean('Overwrite destination (default false)') }, ['source', 'destination']),
     handler: async (args) => {
-      const src = sec.resolve(args.source, { mustExist: true });
+      const src = sec.resolve(args.source, { mustExist: true,write:true });
       const dst = sec.resolve(args.destination, { write: true });
+      if(isSubPath(src,dst)||isSubPath(dst,src))throw err('INVALID_PARAMS','Source and destination overlap');
+      sec.assertTree(src,{write:true});if(fs.existsSync(dst))sec.assertTree(dst,{write:true});
       if (fs.existsSync(dst)) {
         if (args.overwrite !== true) throw err('DEST_EXISTS', `Destination exists: ${dst}`);
-        backupIfEnabled(ctx, dst, args);
+        await backupIfEnabled(ctx, dst, args);
         if (fs.statSync(dst).isDirectory()) await fsp.rm(dst, { recursive: true, force: true });
         else await fsp.rm(dst, { force: true });
       }
@@ -478,9 +394,10 @@ export function register(registry, ctx) {
     inputSchema: S({ path: P.string('Path to delete'), recursive: P.boolean('Allow deleting directories recursively'), skip_backup: P.boolean('Do not create a backup (default false)') }, ['path']),
     handler: async (args) => {
       const abs = sec.resolve(args.path, { write: true, mustExist: true });
+      sec.assertTree(abs,{write:true});
       const st = await fsp.lstat(abs);
       let backup = null;
-      if (!args.skip_backup) backup = backupIfEnabled(ctx, abs, {});
+      if (!args.skip_backup) backup = await backupIfEnabled(ctx, abs, {});
       if (st.isDirectory()) {
         if (args.recursive !== true) throw err('IS_DIRECTORY', 'Pass recursive=true to delete a directory');
         await fsp.rm(abs, { recursive: true, force: true });
@@ -501,7 +418,7 @@ export function register(registry, ctx) {
       const abs = sec.resolveDir(args.path);
       const re = globToRegExp(args.pattern);
       const limit = Math.min(Number(args.limit) || 200, 5000);
-      const items = await walk(abs, { recursive: args.recursive !== false, maxEntries: limit * 20 });
+      const items = await walk(abs, sec, { recursive: args.recursive !== false, maxEntries: limit * 20 });
       const found = items.filter((f) => f.type !== 'directory' && (re.test(f.name) || re.test(f.path.replace(/\\/g, '/'))));
       return ok({ root: abs, pattern: args.pattern, count: Math.min(found.length, limit), results: found.slice(0, limit), truncated: found.length > limit });
     },
@@ -526,7 +443,7 @@ export function register(registry, ctx) {
       const maxResults = Math.min(Number(args.max_results) || 100, 2000);
       const contextLines = Math.max(0, Math.min(Number(args.context_lines) || 0, 10));
       const maxFile = Math.min(Number(args.max_file_bytes) || 2 * 1024 * 1024, 20 * 1024 * 1024);
-      const items = await walk(abs, { maxEntries: 200000, maxDepth: 20 });
+      const items = await walk(abs, sec, { maxEntries: 200000, maxDepth: 20 });
       const matches = [];
       let scanned = 0;
       for (const f of items) {
@@ -534,7 +451,7 @@ export function register(registry, ctx) {
         if (f.type !== 'file' || !f.size || f.size > maxFile) continue;
         if (includeRe && !(includeRe.test(f.name) || includeRe.test(f.path.replace(/\\/g, '/')))) continue;
         let buf;
-        try { buf = await fsp.readFile(f.path); } catch { continue; }
+        try { buf = await fsp.readFile(sec.resolve(f.path,{mustExist:true})); } catch { continue; }
         if (isBinary(buf)) continue;
         scanned++;
         const content = decodeText(buf);
@@ -652,7 +569,7 @@ export function register(registry, ctx) {
       const id = crypto.createHash('sha1').update(abs + (recursive ? ':r' : ':n')).digest('hex').slice(0, 16);
       const snapFile = path.join(stateDir, `${id}.json`);
       const takeSnapshot = async () => {
-        const items = await walk(abs, { recursive, maxEntries: 20000, maxDepth: 20, includeDirs: true });
+        const items = await walk(abs, sec, { recursive, maxEntries: 20000, maxDepth: 20, includeDirs: true });
         const map = {};
         for (const it of items) map[path.relative(abs, it.path)] = { size: it.size, mtime: it.mtime, type: it.type };
         return map;
@@ -711,8 +628,10 @@ export function register(registry, ctx) {
           if (count >= maxEntries) break;
           if (args.include_hidden === false && e.name.startsWith('.')) continue;
           if (SKIP_DIRS.has(e.name.toLowerCase())) continue;
+          const child = path.join(dir,e.name);
+          try{sec.resolve(child,{mustExist:true});}catch{continue;}
+          if(e.isSymbolicLink())continue;
           count++;
-          const child = path.join(dir, e.name);
           if (e.isDirectory()) node.children.push(await build(child, depth + 1));
           else node.children.push({ name: e.name, path: child, type: 'file' });
         }
@@ -731,21 +650,22 @@ export function register(registry, ctx) {
     inputSchema: S({ sources: P.array('Paths to include'), destination: P.string('Archive path (.zip or .tar.gz)'), format: P.string('zip (default) or tar.gz') }, ['sources', 'destination']),
     handler: async (args) => {
       const dest = sec.resolve(args.destination, { write: true });
-      const sources = (args.sources || []).map((s) => sec.resolve(s, { mustExist: true }));
+      const sources = (args.sources || []).map(s=>sec.assertTree(s));
+      if(sources.some(s=>isSubPath(s,dest)||isSubPath(dest,s)))throw err('INVALID_PARAMS','Archive overlaps source');
       if (!sources.length) throw err('INVALID_PARAMS', 'sources must not be empty');
       await ensureDir(path.dirname(dest));
-      if (fs.existsSync(dest)) backupIfEnabled(ctx, dest, args);
+      if (fs.existsSync(dest)) await backupIfEnabled(ctx, dest, args);
       const format = (args.format || (dest.toLowerCase().endsWith('.zip') ? 'zip' : 'tar.gz')).toLowerCase();
       if (format === 'zip') {
         const r = await pwshPayload(
-          '$paths=@($p.sources); Compress-Archive -Path $paths -DestinationPath $p.destination -Force; @{ ok=$true; destination=$p.destination } | ConvertTo-Json -Depth 4 -Compress',
+          '$paths=@($p.sources); Compress-Archive -LiteralPath $paths -DestinationPath $p.destination -Force; @{ ok=$true; destination=$p.destination } | ConvertTo-Json -Depth 4 -Compress',
           { sources, destination: dest }, { timeoutMs: 300000 },
         );
         if (!r.ok) throw err('ARCHIVE_FAILED', r.error || 'Compress-Archive failed');
       } else {
         const base = path.dirname(sources[0]);
         const names = sources.map((s) => path.relative(base, s));
-        const r = await runProcess('tar', ['-czf', dest, '-C', base, ...names], { timeoutMs: 300000 });
+        const r = await runProcess('tar', ['-czf', dest, '-C', base, '--', ...names], { timeoutMs: 300000 });
         if (r.code !== 0) throw err('ARCHIVE_FAILED', (r.stderr || r.stdout || 'tar failed').trim());
       }
       const st = await fsp.stat(dest);
@@ -756,22 +676,38 @@ export function register(registry, ctx) {
   tools.push({
     name: 'extract_archive',
     group: 'filesystem',
-    description: 'Extract a zip or tar archive into a directory.',
+    description: 'Safely extract bounded regular ZIP/TAR entries into a new directory; no links or overwrite.',
     annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: S({ archive: P.string('Archive path'), destination: P.string('Destination directory') }, ['archive', 'destination']),
     handler: async (args) => {
-      const arc = sec.resolve(args.archive, { mustExist: true });
-      const dest = sec.resolve(args.destination, { write: true });
-      await ensureDir(dest);
-      const lower = arc.toLowerCase();
-      if (lower.endsWith('.zip')) {
-        const r = await pwshPayload('Expand-Archive -Path $p.archive -DestinationPath $p.destination -Force; @{ ok=$true; destination=$p.destination } | ConvertTo-Json -Depth 4 -Compress', { archive: arc, destination: dest }, { timeoutMs: 300000 });
-        if (!r.ok) throw err('EXTRACT_FAILED', r.error || 'Expand-Archive failed');
-      } else {
-        const r = await runProcess('tar', ['-xf', arc, '-C', dest], { timeoutMs: 300000 });
-        if (r.code !== 0) throw err('EXTRACT_FAILED', (r.stderr || r.stdout || 'tar failed').trim());
-      }
-      return ok({ archive: arc, destination: dest });
+      const arc=sec.resolve(args.archive,{mustExist:true});
+      const dest=sec.resolve(args.destination,{write:true});
+      if(fs.existsSync(dest))throw err('DEST_EXISTS','Extraction requires a new destination directory');
+      if(!fs.statSync(arc).isFile())throw err('INVALID_PARAMS','Archive must be a file');
+      const parent=path.dirname(dest);if(!fs.existsSync(parent))throw err('NOT_FOUND','Destination parent must exist');
+      const python=process.env.ARK_PYTHON||path.join(PKG_ROOT,'..','.venv','Scripts','python.exe');
+      if(!fs.existsSync(python))throw err('DEPENDENCY_MISSING','Configured ARK Python required for safe extraction');
+      const stage=sec.resolve(path.join(parent,'.ark-extract-'+uid('stage')),{write:true});
+      await fsp.mkdir(stage);
+      try{
+        const r=await runProcess(python,['-I','-B',path.join(PKG_ROOT,'src','native','archive_extract.py'),arc,stage],{timeoutMs:120000,maxBuffer:65536});
+        if(r.code!==0)throw err('EXTRACT_FAILED',String(r.stderr||'Extraction failed').slice(-2000));
+        const report=JSON.parse(r.stdout);
+        if(report.pass!==true)throw err('EXTRACT_FAILED','No positive extraction receipt');
+        sec.assertTree(stage);
+        const stack=[stage];let count=0;
+        while(stack.length){
+          const current=stack.pop();
+          if(++count>20000)throw err('PATH_BUDGET','Extraction tree budget');
+          const relative=path.relative(stage,current);
+          if(relative)sec.resolve(path.join(dest,relative),{write:true});
+          if(fs.lstatSync(current).isDirectory())for(const name of fs.readdirSync(current))stack.push(path.join(current,name));
+        }
+        sec.resolve(dest,{write:true});
+        if(fs.existsSync(dest))throw err('DEST_EXISTS','Extraction destination changed');
+        await fsp.rename(stage,dest);
+        return ok({archive:arc,destination:dest,entries:report.entries,bytes:report.bytes});
+      }finally{if(fs.existsSync(stage))await fsp.rm(stage,{recursive:true,force:true});}
     },
   });
 
