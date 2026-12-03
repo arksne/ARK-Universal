@@ -1,0 +1,10 @@
+# Tested on Python 3.12 / Windows in existing local environment.
+numpy==2.5.5
+scipy==1.18.1
+opencv-python-headless==5.1.0.95
+trimesh==5.2.2
+scikit-image==0.26.0
+networkx==3.7
+Pillow==13.0.0
+psutil==7.2.2
+rtree==1.4.1

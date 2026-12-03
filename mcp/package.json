@@ -1,0 +1,22 @@
+{
+  "name": "universal-pc-mcp",
+  "version": "3.0.0-rc.1",
+  "private": true,
+  "description": "Universal PC MCP - local MCP server that gives an MCP client (ChatGPT) direct control of a Windows PC",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "start:http": "node src/index.js --transport http",
+    "start:stdio": "node src/index.js --transport stdio",
+    "test": "node tests/gates.mjs",
+    "test:quick": "node tests/gates.mjs --quick"
+  },
+  "engines": {
+    "node": ">=20.10"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "playwright": "^1.65.1"
+  }
+}

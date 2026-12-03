@@ -1,0 +1,7 @@
+---
+name: ark-semantic-graph
+description: Use for semantic assembly decomposition, required feature inventory, provenance, attachment relationships and structured 3D production planning.
+---
+# Executable contract
+Read `<ARK_HOME>\engine\ark-universal-0.4.0\RUNTIME.md` on the authorized workstation before running. Invoke new CPU jobs with `<ARK_PYTHON>` and `<ARK_HOME>\engine\ark-universal-0.4.0\runtime\ark_v4.py` via Universal PC MCP `run_command`; use a versioned project directory and the documented JSON schema. No new environment or neural model. Verify output and exit code; missing evidence is not a pass. Existing 0.3.0 tools remain compatible.
+Use operation `semantic_graph` with explicitly authored graph nodes and exact Blender object names. Establish five levels: L1 silhouette/scale, L2 surfaces/panels, L3 functional details, L4 material microdetail, L5 environmental wear. Record parent, semantic kind, level, observed/measured/inferred/designed provenance, evidence ids and optional dimensions/attachment points. Derive required parts from reference or brief before inspecting candidate. Missing nodes, duplicate ownership, cycles, unexplained attachments and unassigned components require review. This gate checks declared inventory, not automatic image understanding; do not silently classify inferred parts as measured. Bind original source photos and labels separately. Use for any vehicle, creature, person, building or other asset as relevant.

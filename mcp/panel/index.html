@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Universal PC MCP — Control Panel</title>
+<style>
+  :root {
+    --bg:#0b0d11; --panel:#12151b; --panel2:#171b23; --line:#242a35; --text:#e7eaf0;
+    --muted:#8b95a7; --accent:#4c8dff; --ok:#34d399; --warn:#fbbf24; --err:#f87171;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 "Segoe UI", system-ui, Arial, sans-serif; }
+  header { display:flex; align-items:center; gap:14px; padding:18px 22px; border-bottom:1px solid var(--line); background:var(--panel); position:sticky; top:0; z-index:2; }
+  h1 { font-size:17px; margin:0; font-weight:600; letter-spacing:.2px; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--muted); }
+  .dot.ok { background:var(--ok); box-shadow:0 0 8px rgba(52,211,153,.6); }
+  .dot.err { background:var(--err); }
+  .dot.warn { background:var(--warn); }
+  .grow { flex:1; }
+  main { padding:20px; max-width:1280px; margin:0 auto; display:grid; gap:16px; grid-template-columns:repeat(12,1fr); }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; grid-column:span 12; }
+  .card h2 { margin:0 0 10px; font-size:13px; text-transform:uppercase; letter-spacing:.8px; color:var(--muted); font-weight:600; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  input[type=password], input[type=text], textarea { background:var(--panel2); border:1px solid var(--line); color:var(--text); border-radius:7px; padding:8px 10px; font:inherit; }
+  input[type=password], input[type=text] { min-width:260px; }
+  textarea { width:100%; min-height:84px; font-family:Consolas, monospace; font-size:13px; }
+  button { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:7px; padding:8px 14px; font:inherit; cursor:pointer; }
+  button:hover { border-color:#3a4354; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#061021; font-weight:600; }
+  button.danger { background:#7f1d1d; border-color:#b91c1c; color:#fff; font-weight:600; }
+  button.ghost { background:transparent; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; }
+  .stat { background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  .stat .k { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.6px; }
+  .stat .v { font-size:18px; margin-top:4px; font-variant-numeric:tabular-nums; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  th { color:var(--muted); font-weight:500; font-size:11px; text-transform:uppercase; letter-spacing:.5px; }
+  td.mono, .mono { font-family:Consolas, monospace; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:11px; border:1px solid var(--line); }
+  .pill.running { color:var(--warn); border-color:#5a4613; }
+  .pill.completed { color:var(--ok); border-color:#14532d; }
+  .pill.failed, .pill.orphaned { color:var(--err); border-color:#5a1a1a; }
+  #log { max-height:300px; overflow:auto; font-family:Consolas, monospace; font-size:12px; background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:10px; }
+  .logline { padding:2px 0; border-bottom:1px dashed #1d222c; color:#c3c9d6; }
+  .logline b { color:var(--accent); font-weight:600; }
+  .muted { color:var(--muted); }
+  .endpoint { font-family:Consolas, monospace; background:var(--panel2); border:1px solid var(--line); padding:8px 10px; border-radius:7px; word-break:break-all; }
+  .warnbox { border:1px solid #5a4613; background:#221c0c; color:#fcd34d; padding:10px 12px; border-radius:8px; font-size:13px; }
+  .hidden { display:none !important; }
+  .half { grid-column:span 6; }
+  @media (max-width:900px){ .half { grid-column:span 12; } }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot"></span>
+  <h1>Universal PC MCP</h1>
+  <span class="muted mono" id="ver"></span>
+  <span class="grow"></span>
+  <button class="danger" id="stopAll">■ STOP ALL</button>
+  <button class="ghost" id="clearStop">Снять STOP</button>
+  <button class="ghost" id="stopServer" title="Останавливает только сервер; фоновые задачи продолжают работу">Остановить сервер</button>
+</header>
+
+<main>
+  <section class="card" id="authCard">
+    <h2>Доступ к панели</h2>
+    <div class="row">
+      <input type="password" id="token" placeholder="Token из secrets\token.txt">
+      <button class="primary" id="saveToken">Подключиться</button>
+      <button class="ghost" id="rotateToken">Перевыпустить токен</button>
+      <span class="muted" id="authState">токен не введён</span>
+    </div>
+    <p class="muted">Токен хранится только в этом браузере (localStorage). MCP-клиенты используют его как Bearer-токен; ChatGPT подключается через OAuth.</p>
+  </section>
+
+  <section class="card half">
+    <h2>Статус</h2>
+    <div class="stats" id="stats"></div>
+    <div class="warnbox hidden" id="stopWarn">Аварийная остановка активна: инструменты заблокированы.</div>
+  </section>
+
+  <section class="card half">
+    <h2>Подключение</h2>
+    <div class="endpoint" id="endpoint">—</div>
+    <p class="muted" style="margin:10px 0 6px">OAuth для ChatGPT (публичный HTTPS или Secure MCP Tunnel):</p>
+    <div class="endpoint" id="oauthEp">—</div>
+    <div class="row" style="margin-top:10px">
+      <button class="ghost" id="copyEndpoint">Копировать endpoint</button>
+      <button class="ghost" id="copyOauth">Копировать OAuth URL</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Разрешённые рабочие папки (roots)</h2>
+    <textarea id="roots" spellcheck="false"></textarea>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" id="saveRoots">Сохранить roots</button>
+      <span class="muted" id="rootsState"></span>
+    </div>
+    <p class="muted">Одна папка на строку. За пределами roots файловые операции запрещены; protected/deny-пути задаются в config.json.</p>
+  </section>
+
+  <section class="card half">
+    <h2>Задачи</h2>
+    <table id="tasks"><thead><tr><th>ID</th><th>Имя</th><th>Статус</th><th>Exit</th><th>Начало</th></tr></thead><tbody></tbody></table>
+  </section>
+
+  <section class="card half">
+    <h2>Терминалы и браузер</h2>
+    <div class="stats" id="aux"></div>
+  </section>
+
+  <section class="card">
+    <h2>Журнал изменяющих вызовов</h2>
+    <div id="log"></div>
+  </section>
+</main>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let token = localStorage.getItem('upcm_token') || '';
+  let timer = null;
+
+  $('token').value = token;
+  $('authState').textContent = token ? 'токен сохранён' : 'токен не введён';
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      ...opts,
+      headers: { 'content-type': 'application/json', 'x-upcm-token': token, ...(opts.headers || {}) },
+    });
+    if (!res.ok) {
+      let msg = res.status + ' ' + res.statusText;
+      try { const j = await res.json(); msg = j.error || j.message || msg; } catch {}
+      throw new Error(msg);
+    }
+    return res.json();
+  }
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  function stat(k, v) { return `<div class="stat"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`; }
+
+  function setDot(state) {
+    const d = $('dot');
+    d.className = 'dot ' + (state === 'ok' ? 'ok' : state === 'stop' ? 'warn' : 'err');
+  }
+
+  async function refresh() {
+    if (!token) { setDot('err'); return; }
+    try {
+      const s = await api('/api/status');
+      setDot(s.server.stop_active ? 'stop' : 'ok');
+      $('ver').textContent = 'v' + s.server.version;
+      const t = s.tasks.by_status || {};
+      $('stats').innerHTML = [
+        stat('Uptime', Math.floor(s.server.uptime_sec / 60) + ' мин'),
+        stat('PID', s.server.pid),
+        stat('Инструменты', s.server.tools),
+        stat('RAM', s.server.memory_mb + ' MB'),
+        stat('Задачи running', t.running || 0),
+        stat('Задачи всего', s.tasks.total || 0),
+        stat('OAuth клиентов', s.oauth.clients),
+        stat('OAuth токенов', s.oauth.active_tokens),
+      ].join('');
+      $('aux').innerHTML = [
+        stat('Терминалы', s.terminals),
+        stat('Браузер', s.browser_running ? 'запущен' : 'остановлен'),
+        stat('STOP', s.server.stop_active ? 'активен' : 'выключен'),
+        stat('Порт', s.server.port),
+      ].join('');
+      $('endpoint').textContent = location.origin + '/mcp';
+      $('oauthEp').textContent = location.origin + '/.well-known/oauth-protected-resource';
+      $('stopWarn').classList.toggle('hidden', !s.server.stop_active);
+      if (document.activeElement !== $('roots')) $('roots').value = s.roots.join('\\n');
+
+      const tasks = await api('/api/tasks');
+      $('tasks').querySelector('tbody').innerHTML = tasks.tasks.slice(0, 15).map((x) => `
+        <tr><td class="mono">${esc(x.id)}</td><td>${esc(x.name)}</td>
+        <td><span class="pill ${esc(x.status)}">${esc(x.status)}</span></td>
+        <td>${x.exit_code ?? '—'}</td><td class="muted">${esc((x.started_at || '').slice(11, 19))}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">задач нет</td></tr>';
+
+      const logs = await api('/api/logs?limit=60');
+      $('log').innerHTML = logs.entries.slice().reverse().map((e) => `
+        <div class="logline"><span class="muted">${esc((e.ts || '').slice(11, 19))}</span> <b>${esc(e.tool || '?')}</b>
+        ${e.ok === false ? '<span style="color:var(--err)">error(' + esc(e.error_code || '?') + ')</span>' : '<span style="color:var(--ok)">ok</span>'}
+        <span class="muted">${esc(e.duration_ms != null ? e.duration_ms + 'ms' : '')}</span></div>`).join('') || '<span class="muted">пусто</span>';
+      $('authState').textContent = 'подключено';
+    } catch (e) {
+      setDot('err');
+      $('authState').textContent = 'ошибка: ' + e.message;
+    }
+  }
+
+  function startTimer() { clearInterval(timer); timer = setInterval(refresh, 3000); }
+
+  $('saveToken').onclick = () => {
+    token = $('token').value.trim();
+    localStorage.setItem('upcm_token', token);
+    refresh(); startTimer();
+  };
+  $('token').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('saveToken').click(); });
+
+  $('rotateToken').onclick = async () => {
+    if (!confirm('Перевыпустить токен? Старый перестанет работать для панели и прямых Bearer-клиентов (OAuth-токены продолжат работать).')) return;
+    try {
+      const r = await api('/api/token/rotate', { method: 'POST', body: '{}' });
+      token = r.token; $('token').value = token; localStorage.setItem('upcm_token', token);
+      alert('Новый токен:\\n' + r.token + '\\n\\nСохраните его: он больше не будет показан.');
+      refresh();
+    } catch (e) { alert('Ошибка: ' + e.message); }
+  };
+
+  $('stopAll').onclick = async () => {
+    if (!confirm('Остановить ВСЕ задачи, терминалы и браузер и включить блокировку инструментов?')) return;
+    try { await api('/api/stop', { method: 'POST', body: '{}' }); refresh(); } catch (e) { alert('Ошибка: ' + e.message); }
+  };
+  $('clearStop').onclick = async () => {
+    try { await api('/api/clear-stop', { method: 'POST', body: '{}' }); refresh(); } catch (e) { alert('Ошибка: ' + e.message); }
+  };
+  $('stopServer').onclick = async () => {
+    if (!confirm('Остановить сервер? Фоновые задачи продолжат работу. Запуск: scripts\\start.ps1')) return;
+    try {
+      await api('/api/server/stop', { method: 'POST', body: '{}' });
+      clearInterval(timer);
+      document.body.innerHTML = '<div style="padding:60px;text-align:center"><h1>Сервер остановлен</h1><p class="muted">Запуск: .\\scripts\\start.ps1</p></div>';
+    } catch (e) { alert('Ошибка: ' + e.message); }
+  };
+  $('saveRoots').onclick = async () => {
+    const roots = $('roots').value.split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean);
+    try {
+      const r = await api('/api/roots', { method: 'POST', body: JSON.stringify({ roots }) });
+      $('rootsState').textContent = 'сохранено: ' + r.roots.length + ' папок';
+      refresh();
+    } catch (e) { $('rootsState').textContent = 'ошибка: ' + e.message; }
+  };
+  const copy = async (text) => { try { await navigator.clipboard.writeText(text); } catch { alert(text); } };
+  $('copyEndpoint').onclick = () => copy(location.origin + '/mcp');
+  $('copyOauth').onclick = () => copy(location.origin + '/.well-known/oauth-protected-resource');
+
+  refresh(); startTimer();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+{
+  "name": "ark-universal",
+  "version": "3.0.0-rc.1",
+  "description": "Unified ARK engineering and 3D production skills. Connect your own trusted local MCP.",
+  "skills": "./skills"
+}

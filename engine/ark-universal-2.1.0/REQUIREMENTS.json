@@ -1,0 +1,244 @@
+{
+  "version": "2.1.0",
+  "policy": "No missing requirement can be silently removed. A working subset is not a completed release. Each ID needs scope-specific executable evidence; bounded fixture is partial unless full acceptance validated. Existing 2.0 remains read-only.",
+  "requirements": [
+    {
+      "id": "G01",
+      "domain": "Geometry",
+      "requirement": "Деформация анатомического шаблона по ориентирам с сохранением топологии",
+      "operation": "template_fit",
+      "required": true
+    },
+    {
+      "id": "G02",
+      "domain": "Geometry",
+      "requirement": "Построение сложных криволинейных поверхностей с управляемым профилем",
+      "operation": "sweep_mesh",
+      "required": true
+    },
+    {
+      "id": "G03",
+      "domain": "Geometry",
+      "requirement": "Локальная детализация и скульптинг по маске",
+      "operation": "detail_region",
+      "required": true
+    },
+    {
+      "id": "G04",
+      "domain": "Geometry",
+      "requirement": "Анатомическая ретопология с петлями деформации",
+      "operation": "",
+      "required": true
+    },
+    {
+      "id": "G05",
+      "domain": "Geometry",
+      "requirement": "Выкройки, швы, застёжки, посадка одежды с коллизиями",
+      "operation": "",
+      "required": true
+    },
+    {
+      "id": "G06",
+      "domain": "Geometry",
+      "requirement": "Импорт без потери UV, слотов, текстур, имён; открытые поверхности по типу детали",
+      "operation": "asset_integrity",
+      "required": true
+    },
+    {
+      "id": "G07",
+      "domain": "Geometry",
+      "requirement": "High/low mesh и запекание микрорельефа между ними",
+      "operation": "",
+      "required": true
+    },
+    {
+      "id": "A01",
+      "domain": "Animation",
+      "requirement": "Суставные ограничения и проверка движения",
+      "operation": "joint_limits",
+      "required": true
+    },
+    {
+      "id": "A02",
+      "domain": "Animation",
+      "requirement": "Ретаргетинг записанного движения с rest pose mapping",
+      "operation": "retarget_local",
+      "required": true
+    },
+    {
+      "id": "A03",
+      "domain": "Animation",
+      "requirement": "Биомеханика и баланс на опоре",
+      "operation": "support_balance",
+      "required": true
+    },
+    {
+      "id": "A04",
+      "domain": "Animation",
+      "requirement": "Вторичная динамика с устойчивой пружиной",
+      "operation": "spring_track",
+      "required": true
+    },
+    {
+      "id": "A05",
+      "domain": "Animation",
+      "requirement": "Полноценный IK/FK и корректирующие деформации суставов",
+      "operation": "",
+      "required": true
+    },
+    {
+      "id": "A06",
+      "domain": "Animation",
+      "requirement": "Контакты, циклы, веса, покадровые проверки реальной сцены",
+      "operation": "scene_motion",
+      "required": true
+    },
+    {
+      "id": "A07",
+      "domain": "Animation",
+      "requirement": "Ходьба, остановка, взаимодействие и полные mesh-коллизии",
+      "operation": "",
+      "required": true
+    },
+    {
+      "id": "O01",
+      "domain": "Optimization",
+      "requirement": "Автоматическое переключение LOD с расстоянием камеры",
+      "operation": "dynamic_lod",
+      "required": true
+    },
+    {
+      "id": "O02",
+      "domain": "Optimization",
+      "requirement": "Профили Edit/Preview/Final и аппаратная диагностика",
+      "operation": "profiles",
+      "required": true
+    },
+    {
+      "id": "O03",
+      "domain": "Optimization",
+      "requirement": "Управление бюджетом текстур и измерение памяти",
+      "operation": "texture_budget",
+      "required": true
+    },
+    {
+      "id": "O04",
+      "domain": "Optimization",
+      "requirement": "Инстансинг/дедупликация и атласы с сохранением данных",
+      "operation": "",
+      "required": true
+    },
+    {
+      "id": "O05",
+      "domain": "Optimization",
+      "requirement": "Измеренный GPU/CPU выбор и интерактивный FPS",
+      "operation": "",
+      "required": true
+    },
+    {
+      "id": "V01",
+      "domain": "Vision",
+      "requirement": "Калиброванная многовидовая реконструкция силуэта",
+      "operation": "visual_hull",
+      "required": true
+    },
+    {
+      "id": "V02",
+      "domain": "Vision",
+      "requirement": "Ориентиры и ошибки проекции, независимые контрольные виды",
+      "operation": "landmark_projection",
+      "required": true
+    },
+    {
+      "id": "V03",
+      "domain": "Vision",
+      "requirement": "Проверка отдельных частей, цвета, материала и карта дефектов",
+      "operation": "regional_compare",
+      "required": true
+    },
+    {
+      "id": "V04",
+      "domain": "Vision",
+      "requirement": "Ограниченный автоматический ремонт заданной формы по измерениям",
+      "operation": "template_fit",
+      "required": true
+    },
+    {
+      "id": "V05",
+      "domain": "Vision",
+      "requirement": "Автоматическое семантическое понимание референсов, learned anatomy/3D",
+      "operation": "",
+      "required": true
+    },
+    {
+      "id": "V06",
+      "domain": "Vision",
+      "requirement": "Реальные DTU/фото, глубина/скан, независимая проверка",
+      "operation": "",
+      "required": true
+    },
+    {
+      "id": "P01",
+      "domain": "Production",
+      "requirement": "Единый диспетчер совместимый с 2.0",
+      "operation": "dispatcher",
+      "required": true
+    },
+    {
+      "id": "P02",
+      "domain": "Production",
+      "requirement": "Кеш, восстановление, хеши входов/выходов и invalidation зависимостей",
+      "operation": "cached_graph",
+      "required": true
+    },
+    {
+      "id": "P03",
+      "domain": "Production",
+      "requirement": "Обязательная матрица требований и fail-closed release gate",
+      "operation": "release_gate",
+      "required": true
+    },
+    {
+      "id": "P04",
+      "domain": "Production",
+      "requirement": "Один ассет: модель, движение, визуальные проверки, видео",
+      "operation": "scene_chain",
+      "required": true
+    },
+    {
+      "id": "P05",
+      "domain": "Production",
+      "requirement": "Удобный запуск из чата/панели, обнаружение Blender, проверка LTS",
+      "operation": "",
+      "required": true
+    },
+    {
+      "id": "P06",
+      "domain": "Production",
+      "requirement": "Доказательная художественная приёмка, очередь ограниченных исправлений",
+      "operation": "",
+      "required": true
+    },
+    {
+      "id": "P07",
+      "domain": "Production",
+      "requirement": "Отмена и безопасное возобновление без порчи результата",
+      "operation": "",
+      "required": true
+    },
+    {
+      "id": "P08",
+      "domain": "Production",
+      "requirement": "Вторичные симуляции ткани, волос, VFX на том же персонаже",
+      "operation": "",
+      "required": true
+    },
+    {
+      "id": "O06",
+      "domain": "Optimization",
+      "requirement": "Сохранение исходного огня, дыма, бликов и материалов при оптимизации; покадровая визуальная приёмка FX, отдельный preview",
+      "operation": "preserve_fx / fx_quality_gate",
+      "required": true
+    }
+  ]
+}

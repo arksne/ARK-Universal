@@ -1,0 +1,2 @@
+# ARK agent skills
+110 native skill definitions, including wrappers for pinned upstream libraries. Read ark-master-router and ark-universal-core. The MCP registry indexes this folder. A ChatGPT plugin/app connection must be created in your own account using your own authenticated endpoint; no private connector ID or token is bundled. Import support depends on your client. The existing private plugin is not automatically updated by cloning this repository.

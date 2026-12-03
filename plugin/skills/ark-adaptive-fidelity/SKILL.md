@@ -1,0 +1,6 @@
+---
+name: ark-adaptive-fidelity
+description: Use for camera-aware detail budgets, semantic production planning, and evidence-driven multilevel 3D refinement in ARK Universal 0.5.0.
+---
+# Adaptive Fidelity Engine
+Read `<ARK_HOME>\engine\ark-universal-0.5.0\RUNTIME.md` on the authorized workstation. Run CPU JSON jobs using `<ARK_PYTHON>` and `<ARK_HOME>\engine\ark-universal-0.5.0\runtime\ark_v5.py`. Blender workers run headlessly on saved assets with `--disable-autoexec --python-exit-code 1`; exact command and schema in RUNTIME.md. No overwrite, no new dependencies. If unavailable report missing runtime. Use `ark_scene_inventory.py` to measure evaluated triangles and projected bounds in named cameras, then `adaptive_allocate` with authored importance and incremental detail costs. Reserve base geometry, prioritize visible features, keep budget. Pixel extent is a conservative bounding-box estimate, not occlusion or surface coverage. The planner does not generate or simplify meshes automatically. Author required semantic parts, reference provenance and L1–L5 levels; route geometry, material, collision and review to corresponding skills. Preserve source; run regression checks; compare measured results and actual images.

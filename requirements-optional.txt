@@ -1,0 +1,16 @@
+# Optional integrations; install only what the task requires.
+open3d==0.20.0
+sympy==1.14.0
+python-fcl==0.7.0.11
+duckdb==2.0.1
+z3-solver==5.4.1.0
+tree-sitter==0.27.0
+tree-sitter-python==0.25.0
+mujoco==4.1.0
+usd-core==26.11
+MaterialX==1.39.5
+libigl==2.6.3
+ipctk==1.6.1
+optuna==5.1.0
+opentelemetry-sdk==1.45.3
+hypothesis==6.170.27

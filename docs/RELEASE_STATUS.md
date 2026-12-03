@@ -1,0 +1,8 @@
+# 3.0.0-rc.1 acceptance
+Local result: 357/357 regression executions across seven historical runtime suites (22, 46, 60, 89, 47, 16, 77); not unique test count. Eight new negative cases reject the previously observed failures: irrelevant release report, empty VFX frame list, duplicate render hash, missing reference plan, cached Roblox install, empty review, 1% valid depth, empty LOD views. The old positive hash fixture now supplies an explicit observation. Existing local licensed/private fixtures and optional vendor installations were used for the full regression. These are not part of the public source tree.
+
+Release-gate evidence now requires operation/requirement binding and unique evidence content. It is not cryptographic attestation of independent execution; local reports still require trustworthy provenance and semantic review. Unmapped requirements cannot be marked verified. Cache allowlist restricts to numerical operations plus explicitly declared compare_view files. All 34 inherited requirements are preserved.
+
+Verified: fresh runtime import and capabilities; 37 registered workers. Not yet fully verified: clean installation, all workers, full live Blender bridge, full Roblox play and skinning pipeline, complete license inventory, every visual baseline, real-time GPU benchmark, independent release evidence, stable compatibility. No claim of general autonomous anatomy or animation generation.
+
+Actual local CLI smoke: FABRIK target error 0 and bone-length error 0. Actual unified MCP job: exit 0, 110 skills indexed, confirmation=false rejected; live loopback catalog and get_blender_info passed. 156 base tools, 160 with the optional bridge. Public CI is newly configured and has not yet run.
