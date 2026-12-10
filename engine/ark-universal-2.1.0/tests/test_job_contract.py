@@ -77,7 +77,7 @@ class Contracts(unittest.TestCase):
    r=a.run(self.job('blender_worker',{'worker':'asset_integrity','source':'scene.blend','job':'worker.json'}),self.root)
    self.assertFalse(r['pass'])
    command=launch.call_args.args[0]
-   self.assertLess(command.index('--disable-autoexec'),command.index(str(self.root/'scene.blend')))
+   self.assertLess(command.index('--disable-autoexec'),command.index(str((self.root/'scene.blend').resolve())))
  def test_worker_manifest_missing_report_rejected(self):
   (self.root/'worker.json').write_text('{}')
   with patch.object(a.subprocess,'run') as launch:
