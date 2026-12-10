@@ -7,7 +7,7 @@ import {Security} from '../src/core/security.js';
 import {Backups} from '../src/core/backup.js';
 import {Registry} from '../src/registry.js';
 import {register} from '../src/tools/fs.js';
-const root=fs.mkdtempSync(path.join(os.tmpdir(),'ark-file-integrity-')),work=path.join(root,'workspace');
+const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ark-file-integrity-'))),work=path.join(root,'workspace');
 fs.mkdirSync(work);
 const sec=Object.create(Security.prototype);sec.config={};sec.roots=[work];sec.rootPaths=[work];
 const backups=new Backups(sec,{backupDir:path.join(root,'backups')});

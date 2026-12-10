@@ -10,7 +10,7 @@ import {register as debug} from '../src/tools/debug.js';
 import {ArtifactManager} from '../src/artifacts.js';
 import {register as artifact} from '../src/tools/artifacts.js';
 import {register as terminal} from '../src/tools/terminal.js';
-const root=fs.mkdtempSync(path.join(os.tmpdir(),'ark-indirect-')),w=path.join(root,'repo');
+const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ark-indirect-'))),w=path.join(root,'repo');
 fs.mkdirSync(w);const sec=Object.create(Security.prototype);sec.config={};sec.roots=[w];sec.rootPaths=[w];
 const g=(...args)=>execFileSync('git',args,{cwd:w,encoding:'utf8',stdio:['ignore','pipe','pipe']});
 const ctx={security:sec,config:{git:{}},backups:new Backups(sec,{backupDir:path.join(root,'backups')})};
