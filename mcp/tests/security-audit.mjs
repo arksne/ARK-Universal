@@ -5,7 +5,7 @@ import {Security} from '../src/core/security.js';
 import {Registry} from '../src/registry.js';
 import {register} from '../src/tools/fs.js';
 import {register as registerRouter} from '../src/tools/router.js';
-const root=fs.mkdtempSync(path.join(os.tmpdir(),'ark-security-'));
+const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ark-security-')));
 const workspace=path.join(root,'workspace'),denied=path.join(workspace,'denied'),outside=path.join(root,'outside');
 for(const d of [workspace,denied,outside])fs.mkdirSync(d,{recursive:true});
 fs.writeFileSync(path.join(denied,'fixture.txt'),'fixture-private-marker');fs.writeFileSync(path.join(outside,'fixture.txt'),'fixture-outside-marker');

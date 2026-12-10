@@ -1,6 +1,6 @@
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import assert from 'node:assert/strict';
 import {runProcess} from '../src/core/util.js';import {Registry} from '../src/registry.js';import {Security} from '../src/core/security.js';import {register as dev} from '../src/tools/dev.js';import {TerminalManager} from '../src/core/terminals.js';
-const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ark-exec-boundary-'));
+const dir=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ark-exec-boundary-')));
 const sec=Object.create(Security.prototype);sec.roots=[dir];sec.rootPaths=[dir];sec.config={};const ctx={security:sec,config:{}};
 const reg=new Registry(ctx);dev(reg,ctx);let pass=0,fail=0;
 async function test(n,f){try{await f();console.log('PASS',n);pass++}catch(e){console.log('FAIL',n,e.message);fail++}}
