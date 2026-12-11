@@ -128,6 +128,31 @@ class RouteFixtures(unittest.TestCase):
   self.depth_comparison('appearance_compare')
  def test_regional_compare_png_depth(self):
   self.depth_comparison('regional_compare')
+ def test_bake_quality_png_depth(self):
+  # Synthetic, hash-bound render records, not a Blender bake. The left band is below half alpha.
+  asset=self.root/'asset.bin';asset.write_bytes(b'bake fixture')
+  sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
+  records={}
+  for depth,dtype,scale in [(8,np.uint8,1),(16,np.uint16,257)]:
+   for gray in (32,192):
+    img=np.full((48,48,4),gray*scale,dtype)
+    half=1<<(depth-1);img[:,:,3]=half;img[:,:8,3]=half-1
+    path=self.root/f'gray{gray}-{depth}.png';self.assertTrue(cv2.imwrite(str(path),img))
+    records[depth,gray]=dict(file=path.name,sha256=sha(path))
+  def measure(high,plain,baked,expected):
+   view=dict(id='front',high=records[high],plain=records[plain],baked=records[baked])
+   manifest=self.root/'bake.json';manifest.write_text(json.dumps(
+    {'pass':True,'source_sha256':sha(asset),'views':[view]}),encoding='utf-8')
+   return self.run_op('bake_quality',dict(asset=asset.name,manifest=manifest.name),expected)['views'][0]
+  baseline=measure((8,192),(8,32),(8,192),True)
+  self.assertGreater(baseline['before_mean_delta_e'],50);self.assertEqual(baseline['pixels'],48*39)
+  with self.subTest(case='corrected 16-bit gray'):
+   actual=measure((16,192),(16,32),(16,192),True)
+   self.assertAlmostEqual(actual['before_mean_delta_e'],baseline['before_mean_delta_e'],places=3)
+   self.assertEqual((actual['after_mean_delta_e'],actual['improvement'],actual['pixels']),(0.,1.,baseline['pixels']))
+  with self.subTest(case='encoding difference is not an improvement'):
+   actual=measure((16,32),(8,32),(16,32),False)
+   self.assertEqual((actual['before_mean_delta_e'],actual['after_mean_delta_e'],actual['improvement']),(0.,0.,0.))
  def test_compare_rgb(self):
   self.images();args=dict(reference='ref.png',candidate='same.png',regions=[dict(id='center',rect=[16,16,32,32],fire=True)])
   self.run_op('compare_rgb',args);self.run_op('compare_rgb',{**args,'candidate':'bad.png'},False)
