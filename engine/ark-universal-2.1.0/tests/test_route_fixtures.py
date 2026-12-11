@@ -16,6 +16,19 @@ class RouteFixtures(unittest.TestCase):
  def images(self):
   x=np.zeros((64,64,4),np.uint8);x[16:48,16:48]=[10,100,230,255];y=x.copy();y[16:48,16:48,:3]=[230,20,10]
   for n,z in [('ref.png',x),('bad.png',y),('same.png',x)]:self.assertTrue(cv2.imwrite(str(self.root/n),z))
+ def test_deformation_audit_measures_integer_edges(self):
+  rest=[[0,0,0],[1,0,0],[2,0,0]];args=dict(rest=rest,posed=rest,edges=[[1,2],[0,1]])
+  good=self.run_op('deformation_audit',args)
+  self.assertEqual((good['min_ratio'],good['max_ratio'],good['bad_edges']),(1,1,0))
+  stretched=self.run_op('deformation_audit',{**args,'posed':[[0,0,0],[1,0,0],[3,0,0]]},False)
+  self.assertEqual((stretched['min_ratio'],stretched['max_ratio'],stretched['bad_edges']),(1,2,1))
+ def test_deformation_audit_rejects_invalid_indices_without_report(self):
+  rest=[[0,0,0],[1,0,0]]
+  for i,edge in enumerate([[-.5,1],[0,1.9],[False,1],[0,True],[0,'1'],[0,1.0],[-1,1],[0,2],[0,2**100]]):
+   with self.subTest(edge=edge):
+    out=f'invalid-edge-{i}.json';args=dict(rest=rest,posed=rest,edges=[edge])
+    with self.assertRaises(ValueError):a.run({'operation':'deformation_audit','args':args,'output':out},self.root)
+    self.assertFalse((self.root/out).exists())
  def test_actuator_qa(self):
   args=dict(base=[[0,0,0]],target=[[1,0,0]],endpoint=[[1,0,0]])
   self.assertEqual(self.run_op('actuator_qa',args)['max_endpoint_error_m'],0)
