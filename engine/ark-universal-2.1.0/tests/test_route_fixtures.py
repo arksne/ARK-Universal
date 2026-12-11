@@ -16,6 +16,24 @@ class RouteFixtures(unittest.TestCase):
  def images(self):
   x=np.zeros((64,64,4),np.uint8);x[16:48,16:48]=[10,100,230,255];y=x.copy();y[16:48,16:48,:3]=[230,20,10]
   for n,z in [('ref.png',x),('bad.png',y),('same.png',x)]:self.assertTrue(cv2.imwrite(str(self.root/n),z))
+ def landmark_args(self,**view_fields):
+  view=dict(id='camera',projection=[[1,0,0,0],[0,1,0,0],[0,0,1,0]],pixels=[[0,0],[1,0]])
+  return dict(points=[[0,0,1],[1,0,1]],views=[{**view,**view_fields}])
+ def test_landmark_projection_requires_declared_holdout(self):
+  for fields,held in [({},False),({'holdout':False},False),({'holdout':True},True)]:
+   with self.subTest(fields=fields):
+    row=self.run_op('landmark_projection',self.landmark_args(**fields),held)['views'][0]
+    self.assertIs(row['holdout'],held);self.assertIs(row['pass'],True)
+    self.assertEqual((row['p95_px'],row['max_px']),(0,0))
+  bad=self.landmark_args(holdout=True,pixels=[[0,4],[1,4]])
+  self.assertEqual(self.run_op('landmark_projection',bad,False)['views'][0]['p95_px'],4)
+ def test_landmark_projection_rejects_non_boolean_holdout_without_report(self):
+  for i,value in enumerate(['false','true',0,1,None]):
+   with self.subTest(value=value):
+    out=f'invalid-holdout-{i}.json'
+    with self.assertRaisesRegex(ValueError,'holdout'):
+     a.run({'operation':'landmark_projection','args':self.landmark_args(holdout=value),'output':out},self.root)
+    self.assertFalse((self.root/out).exists())
  def test_deformation_audit_measures_integer_edges(self):
   rest=[[0,0,0],[1,0,0],[2,0,0]];args=dict(rest=rest,posed=rest,edges=[[1,2],[0,1]])
   good=self.run_op('deformation_audit',args)
