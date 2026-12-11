@@ -118,15 +118,17 @@ try{
   for(let i=0;i<80;i++){const r=m.refresh(id);if(r.status==='running')return r;if(['failed','orphaned','completed','canceled'].includes(r.status))throw Error('unexpected '+r.status);await delay(100)}
   throw Error('runner not ready')
  }
+ // Observation only: Windows CI saw receipt files by ~29s; TaskManager still decides validity and status.
+ const fixtureObservationMs=process.platform==='win32'?35000:10000;
  await test('actual short command and bound completion receipt',async()=>{
   const x=await manager.start({command:process.execPath,args:['-e','process.stdout.write("fixture-ok")']});
-  const m=await manager.wait(x.id,10000);
+  const m=await manager.wait(x.id,fixtureObservationMs);
   assertFixtureStatus(m.status,'completed',()=>manager._taskDir(x.id),'short');assert.equal(m.receipt_verified,true);
   assert.equal(manager.readOutput(x.id).text,'fixture-ok');
  });
  await test('actual nonzero exit',async()=>{
   const x=await manager.start({command:process.execPath,args:['-e','process.exit(7)']});
-  const m=await manager.wait(x.id,10000);
+  const m=await manager.wait(x.id,fixtureObservationMs);
   assertFixtureStatus(m.status,'failed',()=>manager._taskDir(x.id),'nonzero');assert.equal(m.exit_code,7);assert.equal(m.receipt_verified,true);
  });
  await test('heartbeat retries only the staged Windows rename',()=>{
