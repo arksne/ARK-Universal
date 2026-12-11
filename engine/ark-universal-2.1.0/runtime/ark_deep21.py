@@ -15,8 +15,10 @@ def scalar(x,lo,hi):
  if isinstance(x,bool) or not isinstance(x,(int,float,np.integer,np.floating)) or not math.isfinite(x) or not lo<=x<=hi:raise ValueError('scalar outside finite budget')
  return float(x)
 def indices(x):
+ # Mixed sequences promote booleans to 0 or 1. Inspect them before dtype inference.
+ if not isinstance(x,np.ndarray) and any(isinstance(i,(bool,np.bool_)) for i in np.asarray(x,dtype=object).flat):raise ValueError('integer indices required')
  a=np.asarray(x)
- if a.dtype.kind not in 'iu' or (a.dtype.kind=='u' and a.size and a.max()>np.iinfo(np.int64).max):raise ValueError('integer indices required')
+ if a.dtype.kind not in 'iu' or (a.dtype.kind=='u' and a.size and int(a.max())>np.iinfo(np.int64).max):raise ValueError('integer indices required')
  return a.astype(np.int64)
 def template_fit(vertices,edges,landmarks,smooth=1.,max_displacement=.2):
  """Graph-harmonic landmark fit, fixed topology. Exact anchors, smooth displacement."""
@@ -24,7 +26,7 @@ def template_fit(vertices,edges,landmarks,smooth=1.,max_displacement=.2):
  v=arr(vertices);e=indices(edges)
  if v.ndim!=2 or v.shape[1]!=3 or not 3<=len(v)<=100000 or e.ndim!=2 or e.shape[1]!=2 or not len(e) or len(e)>600000 or np.any(e[:,0]==e[:,1]) or np.any(e<0) or np.any(e>=len(v)) or smooth<=0:raise ValueError('mesh')
  ids=indices([x['vertex'] for x in landmarks]);tar=arr([x['target'] for x in landmarks],(len(ids),3))
- if not len(ids) or len(set(ids))!=len(ids) or np.any(ids<0) or np.any(ids>=len(v)):raise ValueError('anchors')
+ if ids.ndim!=1 or not len(ids) or len(set(ids))!=len(ids) or np.any(ids<0) or np.any(ids>=len(v)):raise ValueError('anchors')
  d=np.linalg.norm(v[e[:,0]]-v[e[:,1]],axis=1);w=1/np.maximum(d,1e-6)
  row=np.r_[e[:,0],e[:,1]];col=np.r_[e[:,1],e[:,0]]
  W=coo_matrix((np.r_[w,w],(row,col)),shape=(len(v),len(v))).tocsr()
