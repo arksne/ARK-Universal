@@ -15,9 +15,10 @@ def scalar(x,lo,hi):
  if isinstance(x,bool) or not isinstance(x,(int,float,np.integer,np.floating)) or not math.isfinite(x) or not lo<=x<=hi:raise ValueError('scalar outside finite budget')
  return float(x)
 def indices(x):
- # Preserve the original types: NumPy promotes booleans mixed with integers to 0 or 1.
- a=np.asarray(x,dtype=object);bounds=np.iinfo(np.int64)
- if any(not isinstance(i,(int,np.integer)) or isinstance(i,(bool,np.bool_)) or not bounds.min<=int(i)<=bounds.max for i in a.flat):raise ValueError('integer indices required')
+ # Mixed sequences promote booleans to 0 or 1. Inspect them before dtype inference.
+ if not isinstance(x,np.ndarray) and any(isinstance(i,(bool,np.bool_)) for i in np.asarray(x,dtype=object).flat):raise ValueError('integer indices required')
+ a=np.asarray(x)
+ if a.dtype.kind not in 'iu' or (a.dtype.kind=='u' and a.size and int(a.max())>np.iinfo(np.int64).max):raise ValueError('integer indices required')
  return a.astype(np.int64)
 def template_fit(vertices,edges,landmarks,smooth=1.,max_displacement=.2):
  """Graph-harmonic landmark fit, fixed topology. Exact anchors, smooth displacement."""

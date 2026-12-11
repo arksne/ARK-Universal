@@ -59,6 +59,19 @@ class RouteFixtures(unittest.TestCase):
   for point in args['landmarks']:point['vertex']=[point['vertex']]
   with self.assertRaises(ValueError):a.run({'operation':'template_fit','args':args,'output':'nested.json'},self.root)
   self.assertFalse((self.root/'nested.json').exists())
+ def test_template_fit_native_numpy_index_types(self):
+  # The JSON dispatcher cannot carry typed arrays; use its registered kernel.
+  fit=a.PURE['template_fit'];args=self.template_args()
+  expected=fit(**args)
+  for dtype in (np.int32,np.uint64):
+   self.assertEqual(fit(**{**args,'edges':np.asarray(args['edges'],dtype=dtype)}),expected)
+  for dtype in (bool,float,object,'datetime64[ns]','timedelta64[ns]'):
+   with self.subTest(dtype=dtype),self.assertRaises(ValueError):
+    fit(**{**args,'edges':np.asarray(args['edges'],dtype=dtype)})
+  for value in (np.bool_(True),np.timedelta64(1,'ns'),np.timedelta64(1,'s')):
+   with self.subTest(vertex=value),self.assertRaises(ValueError):
+    bad=self.template_args();bad['landmarks'][1]['vertex']=value
+    fit(**bad)
  def test_multi_effector_ik_preserves_integer_tree_at_rest(self):
   joints=[[0,0,0],[1,0,0],[1,1,0]]
   targets=[dict(joint=i,position=joints[i]) for i in (2,1)]
