@@ -153,6 +153,35 @@ class RouteFixtures(unittest.TestCase):
   with self.subTest(case='encoding difference is not an improvement'):
    actual=measure((16,32),(8,32),(16,32),False)
    self.assertEqual((actual['before_mean_delta_e'],actual['after_mean_delta_e'],actual['improvement']),(0.,0.,0.))
+ def test_bounded_repair_preserves_candidate_depth(self):
+  regions=[dict(id='train',rect=[0,0,6,8]),dict(id='check',rect=[6,0,6,8],holdout=True)]
+  sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
+  for ref_dtype,src_dtype in [(np.uint8,np.uint8),(np.uint16,np.uint16),(np.uint8,np.uint16),(np.uint16,np.uint8)]:
+   with self.subTest(ref=ref_dtype,src=src_dtype):
+    ref_max,src_max=map(lambda dt:np.iinfo(dt).max,(ref_dtype,src_dtype))
+    ref=np.full((8,12,4),ref_max,ref_dtype);src=np.full((8,12,4),src_max,src_dtype)
+    ref[:,:,:3]=np.array([64,48,32])*(ref_max//255);src[:,:,:3]=np.array([32,48,64])*(src_max//255)
+    # Contradictory colors below half alpha must not affect the fit. The selected gain is global.
+    for im,maximum,color in [(ref,ref_max,[1,220,150]),(src,src_max,[230,16,127])]:
+     im[:2,:,:3]=np.array(color)*(maximum//255);im[:2,:,3]=maximum//2;im[2,:,3]=maximum//2+1
+    if src_dtype==np.uint16:src[6,9,:3]+=np.array([1,3,2],np.uint16)
+    for name,im in [('ref.png',ref),('src.png',src)]:self.assertTrue(cv2.imwrite(str(self.root/name),im))
+    inputs=[self.root/'ref.png',self.root/'src.png'];before=list(map(sha,inputs))
+    name=f'fixed-{self.seq}.png'
+    report=self.run_op('bounded_repair',dict(reference='ref.png',candidate='src.png',regions=regions,steps=1,output=name))
+    result=self.root/name;actual=cv2.imread(str(result),cv2.IMREAD_UNCHANGED)
+    self.assertEqual(actual.dtype,src.dtype);np.testing.assert_array_equal(actual[:,:,3],src[:,:,3])
+    expected=np.clip(src[:,:,:3]*np.array([2.,1.,.5]),0,src_max).astype(src_dtype)
+    np.testing.assert_array_equal(actual[:,:,:3],expected)
+    self.assertEqual(report['output'],dict(file=name,sha256=sha(result)));self.assertEqual(list(map(sha,inputs)),before)
+ def test_bounded_repair_does_not_fit_holdout(self):
+  src=np.full((6,8,4),65535,np.uint16);src[:,:,:3]=12345
+  ref=src.copy();ref[:,4:,:3]=40000
+  for name,im in [('ref.png',ref),('src.png',src)]:self.assertTrue(cv2.imwrite(str(self.root/name),im))
+  regions=[dict(id='train',rect=[0,0,4,6]),dict(id='check',rect=[4,0,4,6],holdout=True)]
+  report=self.run_op('bounded_repair',dict(reference='ref.png',candidate='src.png',regions=regions,output='fixed.png'),False)
+  self.assertEqual(report['before'],report['after']);self.assertGreater(report['after'][1]['mean_delta_e'],5)
+  np.testing.assert_array_equal(cv2.imread(str(self.root/'fixed.png'),cv2.IMREAD_UNCHANGED),src)
  def test_compare_rgb(self):
   self.images();args=dict(reference='ref.png',candidate='same.png',regions=[dict(id='center',rect=[16,16,32,32],fire=True)])
   self.run_op('compare_rgb',args);self.run_op('compare_rgb',{**args,'candidate':'bad.png'},False)
