@@ -104,3 +104,23 @@ tie-breaker. Each arm occurs once per block; a block order can repeat.
 Keep seed and order with the sealed run card; do not commit them, pass them to
 participants or blind reviewers, or derive anonymous artifact IDs from the seed.
 Preparing an order neither enforces isolation nor launches or scores a trial.
+
+## Operator tool: check the staged files
+
+Before distribution, compare the actual staged files against the pinned brief
+and the original seed file retained separately by the operator:
+
+```powershell
+python -B docs/benchmarks/evaluator/verify_trial_inputs.py C:\PrivateRun\seed.txt participant.txt C:\PrivateRun\order.json
+```
+
+Use trusted local regular files. Never recover the expected seed from the
+schedule. The checker regenerates the schedule in memory and compares both
+files byte for byte, including line endings. It reads at most one byte beyond
+each expected length and rejects a protocol over 64 KiB. It writes no files.
+Exit 0 prints `MATCH NOT_RUN`; on mismatch, invalid arguments or unreadable
+inputs, exit 1 prints `INVALID NOT_RUN`. Stop on failure.
+
+A match applies only to the bytes read, not their provenance, secrecy or later
+contents. It does not prove isolation, budget enforcement or camera calibration,
+run a trial or establish an ARK advantage. Keep this check operator-only.

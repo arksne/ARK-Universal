@@ -11,13 +11,17 @@ from export_participant_packet import PROTOCOL, packet_bytes
 SCHEMA = "desk-organizer-v1/schedule-1"
 
 
-def write_schedule(seed_file, destination, protocol=PROTOCOL):
+def read_seed(seed_file):
     with seed_file.open("rb") as stream:
         match = re.fullmatch(rb"([0-9a-f]{32})(?:\r?\n)?", stream.read(35))
     if match is None:
         raise ValueError("expected one lowercase 32-hex-digit seed")
-    seed = match[1].decode("ascii")
-    prompt_hash = hashlib.sha256(packet_bytes(protocol.read_bytes())).hexdigest()
+    return match[1].decode("ascii")
+
+
+def schedule_bytes(seed, packet):
+    """Serialize a canonical seed and validated packet in schedule-1 format."""
+    prompt_hash = hashlib.sha256(packet).hexdigest()
 
     order = []
     for block in range(1, 4):
@@ -30,7 +34,11 @@ def write_schedule(seed_file, destination, protocol=PROTOCOL):
 
     card = {"schema": SCHEMA, "status": "NOT_RUN", "seed": seed,
             "prompt_sha256": prompt_hash, "order": order}
-    payload = (json.dumps(card, indent=2) + "\n").encode("utf-8")
+    return (json.dumps(card, indent=2) + "\n").encode("utf-8")
+
+
+def write_schedule(seed_file, destination, protocol=PROTOCOL):
+    payload = schedule_bytes(read_seed(seed_file), packet_bytes(protocol.read_bytes()))
     # Restrict POSIX mode at creation; Windows confidentiality requires a private directory.
     with open(destination, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as output:
         output.write(payload)
