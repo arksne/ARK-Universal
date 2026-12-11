@@ -77,10 +77,12 @@ def visual_hull(root,views,bounds,resolution,output):
 def landmark_projection(points,views,max_p95_px=3):
  p=arr(points);p=np.c_[p,np.ones(len(p))];rows=[]
  for v in views:
+  holdout=v.get('holdout',False)
+  if type(holdout) is not bool:raise ValueError('holdout must be a boolean')
   uv=p@arr(v['projection'],(3,4)).T
   if np.any(uv[:,2]<=1e-8):raise ValueError('behind camera')
   q=uv[:,:2]/uv[:,2,None];err=np.linalg.norm(q-arr(v['pixels'],q.shape),axis=1);p95=float(np.percentile(err,95))
-  rows.append({'id':v['id'],'holdout':bool(v.get('holdout')),'p95_px':p95,'max_px':float(err.max()),'pass':p95<=max_p95_px})
+  rows.append({'id':v['id'],'holdout':holdout,'p95_px':p95,'max_px':float(err.max()),'pass':p95<=max_p95_px})
  return {'pass':bool(rows and any(x['holdout'] for x in rows) and all(x['pass'] for x in rows)),'views':rows,'scope':'explicit correspondences, not automatic detection'}
 def regional_compare(root,reference,candidate,regions,output,max_mean_delta=8,min_iou=.9):
  from ark_quality3 import read_rgba
