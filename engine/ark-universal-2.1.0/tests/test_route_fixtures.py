@@ -54,6 +54,11 @@ class RouteFixtures(unittest.TestCase):
      else:args['landmarks'][slot]['vertex']=value
      with self.assertRaises(ValueError):a.run({'operation':'template_fit','args':args,'output':out},self.root)
      self.assertFalse((self.root/out).exists())
+ def test_template_fit_requires_scalar_anchor_indices(self):
+  args=self.template_args()
+  for point in args['landmarks']:point['vertex']=[point['vertex']]
+  with self.assertRaises(ValueError):a.run({'operation':'template_fit','args':args,'output':'nested.json'},self.root)
+  self.assertFalse((self.root/'nested.json').exists())
  def test_multi_effector_ik_preserves_integer_tree_at_rest(self):
   joints=[[0,0,0],[1,0,0],[1,1,0]]
   targets=[dict(joint=i,position=joints[i]) for i in (2,1)]
