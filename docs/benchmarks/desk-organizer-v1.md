@@ -1,0 +1,42 @@
+# Can ARK improve a small Blender asset? Desk organizer v1
+
+**Status: NOT_RUN.** This is a protocol for one task in [Stage 8](../../PROJECT_MEMORY.md), not a benchmark result, an evaluator implementation, or a release gate. It compares four ways to produce the same deliverable. The original design uses primitive geometry; no reference images, brands, downloads or third-party assets are needed.
+
+## Participant packet
+
+Give each fresh session **only** the text inside this fence, with LF line endings and one final LF. Freeze its SHA-256 before the first trial. Do not send the rest of this page or make the benchmark directory visible to participants.
+
+```text
+Create an asymmetric desktop organizer in Blender. Return only standalone Python source for build.py, without Markdown. The neutral runner starts with an empty scene, runs your source once, and exports the evaluated visible mesh geometry and materials. Do not write files, use external assets, add cameras/lights, or depend on ARK at execution time. Use Blender units as metres; the design dimensions below are millimetres. +Z is up, +Y is the rear.
+Make a 160 × 90 × 10 mm base centered at (0,0) in XY, bottom at z=0. Cut a 50 × 10 mm rectangular through-slot centered at (-40,-24), long axis X. Add an open cylindrical pencil cup centered at (42,8), outer radius 18 mm, inner radius 14 mm, top at z=58 and cavity floor at z=10. Add a raised rectangular rear tab, 24 × 4 mm in XY centered at (-40,38), top at z=28, attached to the base. Keep dimensions within 1 mm. Use small softened edges, matte teal for the body and amber for the tab. No text or decorative props.
+```
+
+## Freeze before spending trial budget
+
+The operator prepares a sealed run card: exact model snapshot and settings (including reasoning effort and sampling), common system instructions, prompt hash, Windows image, CPU/GPU/RAM, Blender build, ARK revision, tool allowlists and skill hashes. Pin the evaluator revision, mesh probes, two public-style review views and an **unseen rear three-quarter view** whose camera shows the tab. Fix all camera transforms, lighting, resolution and color management. Record hashes before trials; keep actual evaluator files, camera parameters and controls off participant machines. Publicly describing a holdout is not proof that it remained private.
+
+| Arm | What the participant can use while authoring |
+| --- | --- |
+| A: model alone | Text in, source text out. No tools. |
+| B: MCP | A plus basic scoped MCP file/edit/run tools and a scratch Blender installation. |
+| C: MCP + skills | Exactly B plus a read-only copy of the approved ARK skill texts. No engine code, workers or ARK job tools. |
+| D: full ARK | Exactly C plus the pinned ARK engine and its approved job tools. No evaluator or reference control. |
+
+Use separate clean disposable workspaces, not just different chat instructions. Mount only each arm's inputs, never the full checkout for B or C. For D mount only the pinned production components, without this benchmark or other trials. No network, shared cache, histories, other agents or human hints. Record capabilities before each trial and actual calls afterwards. If an arm can reach forbidden inputs, invalidate that block and report why.
+
+Run three blocks of four fresh sessions (12 attempts). Each block runs each arm once; use a seeded shuffle and record the seed and order **before** the first trial. Hold the model, hardware and limits fixed across arms: 20 minutes elapsed authoring time and 24,000 total model tokens per attempt, including tool transcripts and metered reasoning. Use a platform that can account for/enforce both limits; otherwise mark the study blocked. Start at prompt delivery, stop at source submission or the first limit. Keep timeouts and failures; no second attempts. Log model/tool errors, author revisions, any intervention, total tokens, elapsed time and peak local process-tree RAM (not cloud-model RAM). Track neutral evaluation time separately.
+
+## Evaluate all arms the same way
+
+1. Collect only the submitted source and its hash under a random artifact ID. A need not execute anything. Run every submission in the **same** disposable offline worker, with fixed Blender, resource caps, no credentials, no private evaluator inputs and no other submissions. Use a trusted wrapper to export only evaluated mesh geometry and materials to GLB. In a separate clean process reimport that artifact and score it in world coordinates; do not accept names, self-reports, scripts, cameras or screenshots as evidence. No repair of a submitted asset. Missing/invalid output or a timeout is a failure.
+2. **Hard geometry checks.** Convert measurements to mm. Require nonempty finite geometry, scene XY bounds within 1 mm of (−80,−45) and (80,45), z bounds within 1 mm of 0 and 58. Cast downward rays from z=80; each expected height below means the first hit within ±1 mm. No hit at the slot center or at its four near corners (±23, ±3 mm from center); adjacent base at offsets (±27,0) and (0,±7) must hit z=10. At the cup center and eight evenly spaced directions sampled at radius 12, 16, and 20 mm, require z=10 at center/r12, z=58 at r16, z=10 at r20. At the tab center and offsets (±10,0) require z=28; offsets (±14,0) and (0,±4) require z=10. All probes are relative to their feature centers. These are sampled functional checks, not proof of watertightness or full reconstruction.
+3. **Calibrate before trials.** An evaluator-authored conforming control must pass every hard check. A second copy with only the tab removed must fail the tab check but pass the slot/cup checks. Render both with the locked rear camera and verify the tab difference is visible. If either control fails its expected outcome, stop: fix/version the evaluator and recommit its hashes **before** collecting attempts. Never score a model from silhouette overlap alone.
+4. **Blind quality review.** Two reviewers see the same three neutral renders per output, in shuffled order under anonymous IDs. Hide arm, source and timing. Independently score each criterion 0–2: edge finish (sharp/broken, uneven, consistently softened), materials (absent, partly matched, matte teal with distinct amber tab), visible defects (major holes/clipping, minor artifacts, none visible). Report both totals out of 6, unblinding only after scores are locked. Record missing renders as unscorable, not as omitted attempts.
+
+## Empty result record
+
+One row per attempted session; retain the run-card hash and logs with it. Report hard passes / attempted by arm, scored render counts, individual blind scores and distributions of cost/time beside failures. Treat this as evidence about **this task only**, not a general ARK advantage.
+
+| Block/order | Arm after unblinding | Artifact ID/hash | Hard checks / failure | Blind totals | Elapsed / tokens / peak RAM | Calls / errors / revisions / interventions |
+| --- | --- | --- | --- | --- | --- | --- |
+| | | | | | | |
