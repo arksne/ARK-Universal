@@ -15,7 +15,7 @@ async function withPhaseContext(run){
 }
 // On a fixture failure only, inspect names, never contents. Do not log paths or I/O errors.
 const receiptNames=['launch.json','containment.json','heartbeat.json','runner-exit.json','exit.json'];
-function withReceiptSnapshot(cause,getDir,stat=fs.lstatSync){
+function receiptSummary(getDir,stat=fs.lstatSync){
  let dir;
  try{dir=getDir()}catch{} // Diagnostics must not replace the original failure.
  const entries=receiptNames.map(name=>{
@@ -26,11 +26,33 @@ function withReceiptSnapshot(cause,getDir,stat=fs.lstatSync){
   }
   return name+'='+state;
  });
- return new Error(cause.message+' [receipts: '+entries.join(', ')+']',{cause});
+ return entries.join(', ');
 }
-function assertFixtureStatus(actual,expected,getDir){
+function withReceiptSnapshot(cause,getDir,stat){
+ return new Error(cause.message+' [receipts: '+receiptSummary(getDir,stat)+']',{cause});
+}
+// Only failed short/nonzero status checks register. Observe once at the existing cleanup boundary.
+function makeLateReceipts({now=()=>performance.now(),stat=fs.lstatSync,emit=line=>console.log(line)}={}){
+ const pending=[];
+ return {
+  annotate(cause,getDir,label){
+   if(label)try{pending.push({label,getDir,at:now()})}catch{} // Preserve the assertion if tracking fails.
+   return withReceiptSnapshot(cause,getDir,stat);
+  },
+  flush(){
+   for(const {label,getDir,at} of pending.splice(0)){
+    try{
+     const elapsed=Math.floor(now()-at);
+     emit(`LATE ${label} +${elapsed}ms [receipts: ${receiptSummary(getDir,stat)}]`);
+    }catch{} // A diagnostic must not interfere with another observation or normal cleanup.
+   }
+  }
+ };
+}
+const lateReceipts=makeLateReceipts();
+function assertFixtureStatus(actual,expected,getDir,label,late=lateReceipts){
  try{assert.equal(actual,expected)}
- catch(cause){throw withReceiptSnapshot(cause,getDir)}
+ catch(cause){throw late.annotate(cause,getDir,label)}
 }
 function fixture(status='running'){
  const d=fs.mkdtempSync(path.join(root,'fixture-'));
@@ -61,22 +83,53 @@ try{
   const {m,meta}=fixture('completed');meta.run_id='expected';meta.receipt_verified=true;
   assert.equal(m.refresh('fixture').status,'orphaned');assert.equal(meta.receipt_verified,false);
  });
+ await test('late receipt tracking does no diagnostic work on success',()=>{
+  let calls=0;
+  const unexpected=()=>{calls++;throw Error('unexpected diagnostic')};
+  const late=makeLateReceipts({now:unexpected,stat:unexpected,emit:unexpected});
+  assertFixtureStatus('completed','completed',unexpected,'short',late);
+  late.flush();assert.equal(calls,0);
+ });
+ await test('late receipts distinguish arrival from absence without repeating a sample',()=>{
+  const lines=[],seen=[];let clock=10,arrived=false;
+  const late=makeLateReceipts({now:()=>clock,emit:line=>lines.push(line),stat:file=>{
+   const name=path.basename(file),label=path.basename(path.dirname(file));seen.push([label,name]);
+   if(name==='launch.json'||(arrived&&label==='short'))return {isFile:()=>true};
+   throw Object.assign(Error('synthetic detail'),{code:'ENOENT'});
+  }});
+  for(const [label,expected] of [['short','completed'],['nonzero','failed']]){
+   assert.throws(()=>assertFixtureStatus('starting',expected,()=>label,label,late),
+    e=>e.cause?.code==='ERR_ASSERTION' && e.cause.actual==='starting' && e.cause.expected===expected
+     && e.message.endsWith('[receipts: launch.json=present, containment.json=missing, heartbeat.json=missing, runner-exit.json=missing, exit.json=missing]'));
+   clock+=10;
+  }
+  const expectedReads=['short','nonzero'].flatMap(label=>receiptNames.map(name=>[label,name]));
+  assert.deepEqual(seen,expectedReads);assert.deepEqual(lines,[]);
+  seen.length=0;arrived=true;late.flush();late.flush();
+  assert.deepEqual(seen,expectedReads);
+  assert.deepEqual(lines,[
+   'LATE short +20ms [receipts: launch.json=present, containment.json=present, heartbeat.json=present, runner-exit.json=present, exit.json=present]',
+   'LATE nonzero +10ms [receipts: launch.json=present, containment.json=missing, heartbeat.json=missing, runner-exit.json=missing, exit.json=missing]'
+  ]);
+ });
  const manager=new TaskManager({taskDir:path.join(root,'real'),maxOutputBytes:1024});
  const delay=ms=>new Promise(r=>setTimeout(r,ms));
  async function ready(m,id){
   for(let i=0;i<80;i++){const r=m.refresh(id);if(r.status==='running')return r;if(['failed','orphaned','completed','canceled'].includes(r.status))throw Error('unexpected '+r.status);await delay(100)}
   throw Error('runner not ready')
  }
+ // Observation only: Windows CI saw receipt files by ~29s; TaskManager still decides validity and status.
+ const fixtureObservationMs=process.platform==='win32'?35000:10000;
  await test('actual short command and bound completion receipt',async()=>{
   const x=await manager.start({command:process.execPath,args:['-e','process.stdout.write("fixture-ok")']});
-  const m=await manager.wait(x.id,10000);
-  assertFixtureStatus(m.status,'completed',()=>manager._taskDir(x.id));assert.equal(m.receipt_verified,true);
+  const m=await manager.wait(x.id,fixtureObservationMs);
+  assertFixtureStatus(m.status,'completed',()=>manager._taskDir(x.id),'short');assert.equal(m.receipt_verified,true);
   assert.equal(manager.readOutput(x.id).text,'fixture-ok');
  });
  await test('actual nonzero exit',async()=>{
   const x=await manager.start({command:process.execPath,args:['-e','process.exit(7)']});
-  const m=await manager.wait(x.id,10000);
-  assertFixtureStatus(m.status,'failed',()=>manager._taskDir(x.id));assert.equal(m.exit_code,7);assert.equal(m.receipt_verified,true);
+  const m=await manager.wait(x.id,fixtureObservationMs);
+  assertFixtureStatus(m.status,'failed',()=>manager._taskDir(x.id),'nonzero');assert.equal(m.exit_code,7);assert.equal(m.receipt_verified,true);
  });
  await test('heartbeat retries only the staged Windows rename',()=>{
   const d=fs.mkdtempSync(path.join(root,'heartbeat-'));
@@ -162,5 +215,8 @@ try{
   }
  }));
  // Never cancel or signal the fake PID. All real control tests use owned fixtures.
-}finally{fs.rmSync(root,{recursive:true,force:true})}
+}finally{
+ try{lateReceipts.flush()}catch{} // Keep suite cleanup unconditional.
+ fs.rmSync(root,{recursive:true,force:true});
+}
 console.log('TOTAL',pass,'/',pass+fail);process.exitCode=fail?1:0;
