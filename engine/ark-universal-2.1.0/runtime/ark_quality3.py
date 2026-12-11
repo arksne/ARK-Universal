@@ -5,14 +5,24 @@ def read_rgba(root,name):
  a=cv2.imdecode(np.fromfile(safe(root,name),dtype=np.uint8),cv2.IMREAD_UNCHANGED)
  if a is None or a.ndim!=3 or a.shape[2]!=4 or a.size>32_000_000:raise ValueError('aligned RGBA images required')
  return a
+
+def _channel_max(im):
+ if im.dtype not in (np.uint8,np.uint16):raise ValueError('appearance comparison requires unsigned 8- or 16-bit channels')
+ return np.iinfo(im.dtype).max
+
+def foreground_mask(im):
+ return im[:,:,3]>_channel_max(im)//2
+
+def image_lab(im):
+ return cv2.cvtColor(im[:,:,:3].astype(np.float32)/_channel_max(im),cv2.COLOR_BGR2LAB)
+
 def appearance_compare(root,reference,candidate,min_iou=.95,max_edge_px=3,max_delta_e=8,max_bad_fraction=.12):
  a,b=read_rgba(root,reference),read_rgba(root,candidate)
  if a.shape!=b.shape:raise ValueError('image shapes differ')
- am=a[:,:,3]>127;bm=b[:,:,3]>127
+ am=foreground_mask(a);bm=foreground_mask(b)
  if not am.any() or not bm.any() or not (am&bm).any():raise ValueError('empty masks')
  r=metric(am,bm)
- lab=lambda x:cv2.cvtColor(x[:,:,:3].astype(np.float32)/255,cv2.COLOR_BGR2LAB)
- e=np.linalg.norm(lab(a)[am&bm]-lab(b)[am&bm],axis=1)
+ e=np.linalg.norm(image_lab(a)[am&bm]-image_lab(b)[am&bm],axis=1)
  r.update(mean_delta_e=float(e.mean()),p95_delta_e=float(np.percentile(e,95)),bad_fraction=float((e>max_delta_e).mean()))
  r['pass']=bool(r['iou']>=min_iou and r['edge_p95_px']<=max_edge_px and r['bad_fraction']<=max_bad_fraction)
  return {**r,'reference_sha256':digest(safe(root,reference)),'candidate_sha256':digest(safe(root,candidate)),'scope':'aligned same-light RGB Lab delta E76 and silhouettes, not semantic material recognition'}
