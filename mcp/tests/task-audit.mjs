@@ -13,6 +13,25 @@ async function withPhaseContext(run){
  try{return await run(label=>{phase=label})}
  catch(cause){throw new Error(`[${phase}] ${cause.message}`,{cause})}
 }
+// On a fixture failure only, inspect names, never contents. Do not log paths or I/O errors.
+const receiptNames=['launch.json','containment.json','heartbeat.json','runner-exit.json','exit.json'];
+function withReceiptSnapshot(cause,getDir,stat=fs.lstatSync){
+ let dir;
+ try{dir=getDir()}catch{} // Diagnostics must not replace the original failure.
+ const entries=receiptNames.map(name=>{
+  let state='unavailable';
+  if(dir){
+   try{if(stat(path.join(dir,name)).isFile())state='present'}
+   catch(e){if(e?.code==='ENOENT')state='missing'}
+  }
+  return name+'='+state;
+ });
+ return new Error(cause.message+' [receipts: '+entries.join(', ')+']',{cause});
+}
+function assertFixtureStatus(actual,expected,getDir){
+ try{assert.equal(actual,expected)}
+ catch(cause){throw withReceiptSnapshot(cause,getDir)}
+}
 function fixture(status='running'){
  const d=fs.mkdtempSync(path.join(root,'fixture-'));
  const m=Object.create(TaskManager.prototype);m._taskDir=()=>d;m.tasks=new Map();m.maxOutputBytes=32;
@@ -51,13 +70,13 @@ try{
  await test('actual short command and bound completion receipt',async()=>{
   const x=await manager.start({command:process.execPath,args:['-e','process.stdout.write("fixture-ok")']});
   const m=await manager.wait(x.id,10000);
-  assert.equal(m.status,'completed');assert.equal(m.receipt_verified,true);
+  assertFixtureStatus(m.status,'completed',()=>manager._taskDir(x.id));assert.equal(m.receipt_verified,true);
   assert.equal(manager.readOutput(x.id).text,'fixture-ok');
  });
  await test('actual nonzero exit',async()=>{
   const x=await manager.start({command:process.execPath,args:['-e','process.exit(7)']});
   const m=await manager.wait(x.id,10000);
-  assert.equal(m.status,'failed');assert.equal(m.exit_code,7);assert.equal(m.receipt_verified,true);
+  assertFixtureStatus(m.status,'failed',()=>manager._taskDir(x.id));assert.equal(m.exit_code,7);assert.equal(m.receipt_verified,true);
  });
  await test('heartbeat retries only the staged Windows rename',()=>{
   const d=fs.mkdtempSync(path.join(root,'heartbeat-'));
@@ -84,6 +103,25 @@ try{
    assert.equal(fs.readFileSync(target,'utf8'),before);assert.deepEqual(fs.readdirSync(d),['heartbeat.json']);
   }
  });
+ await test('fixture status diagnostics are lazy and preserve failures',()=>{
+  let called=false;
+  assertFixtureStatus('completed','completed',()=>{called=true;throw Error('not needed')});
+  assert.equal(called,false);
+  assert.throws(()=>assertFixtureStatus('starting','completed',()=>{throw Error('private diagnostic failure')}),
+   e=>e.cause?.code==='ERR_ASSERTION' && e.cause.actual==='starting' && e.cause.expected==='completed'
+    && e.message.includes('exit.json=unavailable') && !e.message.includes('private diagnostic failure'));
+ });
+ await test('fixture receipt summary contains only fixed names and availability',()=>{
+  const original=Error('synthetic startup failure'),seen=[];
+  const error=withReceiptSnapshot(original,()=>root,file=>{
+   const name=path.basename(file);seen.push(name);
+   if(name==='launch.json')return {isFile:()=>true};
+   throw Object.assign(Error('private I/O detail'),{code:name==='heartbeat.json'?'EACCES':'ENOENT'});
+  });
+  assert.deepEqual(seen,['launch.json','containment.json','heartbeat.json','runner-exit.json','exit.json']);
+  assert.equal(error.cause,original);
+  assert.equal(error.message,'synthetic startup failure [receipts: launch.json=present, containment.json=missing, heartbeat.json=unavailable, runner-exit.json=missing, exit.json=missing]');
+ });
  await test('phase diagnostic preserves the underlying error',async()=>{
   const cause=new Error('synthetic failure');
   await assert.rejects(withPhaseContext(async at=>{at('resume');throw cause}),
@@ -93,7 +131,7 @@ try{
   const x=await manager.start({command:process.execPath,args:['-e','const t=setInterval(()=>process.stdout.write("tick\\n"),100);setTimeout(()=>{clearInterval(t);process.exit(0)},30000)']});
   try{
    at('wait for runner');
-   await ready(manager,x.id);
+   try{await ready(manager,x.id)}catch(cause){throw withReceiptSnapshot(cause,()=>manager._taskDir(x.id))}
    at('recover running task');
    const recovered=new TaskManager({taskDir:path.join(root,'real'),maxOutputBytes:1024});
    assert.equal(recovered.refresh(x.id).status,'running');
