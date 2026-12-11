@@ -34,6 +34,26 @@ class RouteFixtures(unittest.TestCase):
     with self.assertRaisesRegex(ValueError,'holdout'):
      a.run({'operation':'landmark_projection','args':self.landmark_args(holdout=value),'output':out},self.root)
     self.assertFalse((self.root/out).exists())
+ def template_args(self):
+  return dict(vertices=[[0,0,0],[1,0,0],[0,1,0]],edges=[[0,1],[1,2],[2,0]],
+              landmarks=[dict(vertex=0,target=[0,0,0]),dict(vertex=1,target=[1,0,.1])])
+ def test_template_fit_preserves_integer_anchors_and_smoothing(self):
+  r=self.run_op('template_fit',self.template_args())
+  self.assertEqual(r['vertices'][:2],[[0,0,0],[1,0,.1]])
+  self.assertEqual(r['anchor_error'],0)
+  self.assertAlmostEqual(r['max_displacement'],.1)
+  self.assertAlmostEqual(r['vertices'][2][2],.1/(2*math.sqrt(2)+1))
+ def test_template_fit_rejects_invalid_indices_without_report(self):
+  for field in ('edge','landmark'):
+   for i,value in enumerate((True,False,1.0,1.5,'1',None,-1,3,2**100,[1])):
+    with self.subTest(field=field,value=value):
+     args=self.template_args();out=f'invalid-template-{field}-{i}.json'
+     # Both boolean substitutions would otherwise refer to valid, distinct vertices.
+     slot=0 if value is False else 1
+     if field=='edge':args['edges'][0][slot]=value
+     else:args['landmarks'][slot]['vertex']=value
+     with self.assertRaises(ValueError):a.run({'operation':'template_fit','args':args,'output':out},self.root)
+     self.assertFalse((self.root/out).exists())
  def test_multi_effector_ik_preserves_integer_tree_at_rest(self):
   joints=[[0,0,0],[1,0,0],[1,1,0]]
   targets=[dict(joint=i,position=joints[i]) for i in (2,1)]
