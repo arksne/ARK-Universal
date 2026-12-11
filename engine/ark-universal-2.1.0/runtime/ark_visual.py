@@ -61,6 +61,8 @@ def fit_ellipsoid_views(root,views,initial_axes,bounds,mesh_output,max_evaluatio
  """Fit explicit orthographic masks from two or three perpendicular axes. No camera inference."""
  from scipy.optimize import differential_evolution
  import trimesh
+ p=safe(root,mesh_output)
+ if p.exists() or p.suffix.lower()!='.ply':raise ValueError('new ply required')
  axes=np.asarray(initial_axes,float);bounds=np.asarray(bounds,float)
  if axes.shape!=(3,) or bounds.shape!=(3,2) or np.any(bounds<=0) or np.any(bounds[:,1]<=bounds[:,0]) or np.any(axes<bounds[:,0]) or np.any(axes>bounds[:,1]) or not 20<=max_evaluations<=500:raise ValueError('fit bounds')
  pairs={'XY':(0,1),'XZ':(0,2),'YZ':(1,2)};data=[]
@@ -85,8 +87,6 @@ def fit_ellipsoid_views(root,views,initial_axes,bounds,mesh_output,max_evaluatio
   v,a,*_=row;b=mask_for(row,best);r=metric(a,b);r['id']=v['plane'];r['pass']=r['iou']>=min_iou and r['edge_p95_px']<=max_edge_px
   if 'candidate_output' in v:r['candidate']=write_png(root,v['candidate_output'],b.astype(np.uint8)*255)
   reports.append(r)
- p=safe(root,mesh_output)
- if p.exists() or p.suffix.lower()!='.ply':raise ValueError('new ply required')
  m=trimesh.creation.icosphere(subdivisions=4);m.vertices*=best
  with p.open('xb') as f:f.write(m.export(file_type='ply'))
  return {'pass':all(r['pass'] for r in reports),'before_mean_iou':1-initial,'after_mean_iou':1-cost(best),'axes_m':best.tolist(),'evaluations':int(res.nfev),'mesh':{'file':mesh_output,'sha256':digest(p)},'views':reports,'scope':'calibrated ellipsoid parameter search; not arbitrary semantic repair'}
