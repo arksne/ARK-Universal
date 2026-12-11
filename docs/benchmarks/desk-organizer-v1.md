@@ -40,3 +40,27 @@ One row per attempted session; retain the run-card hash and logs with it. Report
 | Block/order | Arm after unblinding | Artifact ID/hash | Hard checks / failure | Blind totals | Elapsed / tokens / peak RAM | Calls / errors / revisions / interventions |
 | --- | --- | --- | --- | --- | --- | --- |
 | | | | | | | |
+
+## Operator tool: score measured bounds and ray hits
+
+The [numeric checker](evaluator/desk_organizer.py) reads one JSON document on stdin.
+Supply exactly these fields: `schema: "desk-organizer-v1/measurements-1"`,
+`units: "mm"`, `bounds: [[minX,minY,minZ],[maxX,maxY,maxZ]]`, and
+`hits`: one `{"id": "...", "z": number-or-null}` row per probe (any order).
+The evaluator can import `probe_points()` for all 41 IDs and world XY coordinates in mm.
+Cup direction 0 is +X; directions advance 45° toward +Y. For a miss supply JSON `null`,
+not zero or an omitted row. Heights are world Z, not distance from the ray origin.
+
+From the repository root in PowerShell:
+
+```powershell
+Get-Content -Raw measurements.json | python -B docs/benchmarks/evaluator/desk_organizer.py
+python -B -m unittest discover -s docs/benchmarks/evaluator -p "test_*.py"
+```
+
+Exit 0 is `sampled_pass`; 1 is `sampled_fail` with failed bound/probe IDs; 2 is
+`invalid_input`. Use measurements from the trusted extraction process, never from
+participant code or self-reports. This checker does not read GLB, verify measurement
+provenance, or certify geometry between probes. Its analytic tests are not the
+private Blender controls, camera calibration, or blind trials required above.
+Keep this whole directory off all participant machines. Comparison status: **NOT_RUN**.
