@@ -6,6 +6,12 @@ import {TaskManager} from '../src/core/tasks.js';
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'ark-task-audit-'));
 let pass=0,fail=0;
 async function test(name,fn){try{await fn();console.log('PASS',name);pass++}catch(e){console.log('FAIL',name,e.message);fail++}}
+// Test-only context: keep the original error object and avoid extra work between task calls.
+async function withPhaseContext(run){
+ let phase='start';
+ try{return await run(label=>{phase=label})}
+ catch(cause){throw new Error(`[${phase}] ${cause.message}`,{cause})}
+}
 function fixture(status='running'){
  const d=fs.mkdtempSync(path.join(root,'fixture-'));
  const m=Object.create(TaskManager.prototype);m._taskDir=()=>d;m.tasks=new Map();m.maxOutputBytes=32;
@@ -52,28 +58,45 @@ try{
   const m=await manager.wait(x.id,10000);
   assert.equal(m.status,'failed');assert.equal(m.exit_code,7);assert.equal(m.receipt_verified,true);
  });
- await test('recovered runner, pause/resume, cancel and terminal receipt',async()=>{
+ await test('phase diagnostic preserves the underlying error',async()=>{
+  const cause=new Error('synthetic failure');
+  await assert.rejects(withPhaseContext(async at=>{at('resume');throw cause}),
+   e=>e.message==='[resume] synthetic failure' && e.cause===cause);
+ });
+ await test('recovered runner, pause/resume, cancel and terminal receipt',()=>withPhaseContext(async at=>{
   const x=await manager.start({command:process.execPath,args:['-e','const t=setInterval(()=>process.stdout.write("tick\\n"),100);setTimeout(()=>{clearInterval(t);process.exit(0)},30000)']});
   try{
+   at('wait for runner');
    await ready(manager,x.id);
+   at('recover running task');
    const recovered=new TaskManager({taskDir:path.join(root,'real'),maxOutputBytes:1024});
    assert.equal(recovered.refresh(x.id).status,'running');
+   at('waiter cleanup');
    await recovered.wait(x.id,650);
    assert.equal(recovered.get(x.id).waiters.size,0);
+   at('refuse cleanup while running');
    assert.throws(()=>recovered.cleanup(x.id,{force:true}),e=>e.code==='TASK_RUNNING');
+   at('pause');
    const pause=await recovered.pause(x.id);assert.equal(pause.status,'paused');
+   at('paused output');
    await delay(200);const before=recovered.refresh(x.id).stdout_bytes;
    await delay(350);assert.equal(recovered.refresh(x.id).stdout_bytes,before);
+   at('resume');
    assert.equal((await recovered.resume(x.id)).status,'running');
+   at('resumed output');
    await delay(350);assert(recovered.refresh(x.id).stdout_bytes>before);
+   at('cancel');
    const cancel=await recovered.cancel(x.id);assert.equal(cancel.confirmed,true);assert.equal(cancel.status,'canceled');
+   at('recover terminal receipt');
    const again=new TaskManager({taskDir:path.join(root,'real')});
    assert.equal(again.refresh(x.id).status,'canceled');assert.equal(again.refresh(x.id).receipt_verified,true);
   }finally{
    // Test-owned fixture only. It also self-terminates after 30 seconds.
-   const m=manager.refresh(x.id);if(['running','paused'].includes(m.status))try{await manager.cancel(x.id)}catch{}
+   try{
+    const m=manager.refresh(x.id);if(['running','paused'].includes(m.status))try{await manager.cancel(x.id)}catch{}
+   }catch(cause){at('fixture cleanup');throw cause}
   }
- });
+ }));
  // Never cancel or signal the fake PID. All real control tests use owned fixtures.
 }finally{fs.rmSync(root,{recursive:true,force:true})}
 console.log('TOTAL',pass,'/',pass+fail);process.exitCode=fail?1:0;
