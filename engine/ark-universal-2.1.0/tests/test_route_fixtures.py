@@ -34,6 +34,22 @@ class RouteFixtures(unittest.TestCase):
     with self.assertRaisesRegex(ValueError,'holdout'):
      a.run({'operation':'landmark_projection','args':self.landmark_args(holdout=value),'output':out},self.root)
     self.assertFalse((self.root/out).exists())
+ def test_multi_effector_ik_preserves_integer_tree_at_rest(self):
+  joints=[[0,0,0],[1,0,0],[1,1,0]]
+  targets=[dict(joint=i,position=joints[i]) for i in (2,1)]
+  r=self.run_op('multi_effector_ik',dict(joints=joints,parents=[-1,0,1],targets=targets))
+  self.assertEqual(r['joints'],joints)
+  self.assertEqual((r['target_max_m'],r['bone_max_m']),(0,0))
+ def test_multi_effector_ik_rejects_invalid_indices_without_report(self):
+  joints=[[0,0,0],[1,0,0]]
+  cases=[(parents,1) for parents in ([-1.5,0],[0,0],[-1,-.5],[-1,False],[-1,'0'],[-1,0.0],[-1,None],[-1,-1],[-1,1],[-1,2**100])]
+  cases.extend(([-1,0],joint) for joint in (1.9,True,'1',1.0,None,-1,2,2**100))
+  for i,(parents,joint) in enumerate(cases):
+   with self.subTest(parents=parents,joint=joint):
+    out=f'invalid-ik-{i}.json'
+    args=dict(joints=joints,parents=parents,targets=[dict(joint=joint,position=joints[1])])
+    with self.assertRaises(ValueError):a.run({'operation':'multi_effector_ik','args':args,'output':out},self.root)
+    self.assertFalse((self.root/out).exists())
  def test_deformation_audit_measures_integer_edges(self):
   rest=[[0,0,0],[1,0,0],[2,0,0]];args=dict(rest=rest,posed=rest,edges=[[1,2],[0,1]])
   good=self.run_op('deformation_audit',args)

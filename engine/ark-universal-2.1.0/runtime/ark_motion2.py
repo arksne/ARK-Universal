@@ -2,12 +2,18 @@
 import numpy as np
 from scipy.optimize import least_squares
 def multi_effector_ik(joints,parents,targets,root_fixed=True,tolerance=.003,regularization=.015,max_evaluations=300):
- p=np.asarray(joints,float);pa=np.asarray(parents,int)
- if p.ndim!=2 or p.shape[1]!=3 or not 2<=len(p)<=48 or pa.shape!=(len(p),) or pa[0]!=-1 or any(not 0<=pa[i]<i for i in range(1,len(p))) or not np.isfinite(p).all() or not targets or not 1<=max_evaluations<=500 or not 0<tolerance<=.1 or not 0<=regularization<=1:raise ValueError('invalid tree')
+ # Check original index types and bounds before coercion or solver indexing.
+ def integer(i):return isinstance(i,(int,np.integer)) and not isinstance(i,(bool,np.bool_))
+ p=np.asarray(joints,float);pa=np.asarray(parents,dtype=object)
+ if p.ndim!=2 or p.shape[1]!=3 or not 2<=len(p)<=48 or pa.shape!=(len(p),) or not np.isfinite(p).all() or not targets or not 1<=max_evaluations<=500 or not 0<tolerance<=.1 or not 0<=regularization<=1:raise ValueError('invalid tree')
+ if not all(integer(i) for i in pa) or pa[0]!=-1 or any(not 0<=pa[i]<i for i in range(1,len(p))):raise ValueError('invalid tree')
+ ids=[t.get('joint') if isinstance(t,dict) else None for t in targets]
+ if any(not integer(i) or not 0<=i<len(p) for i in ids):raise ValueError('targets')
+ pa=pa.astype(np.intp);ids=np.asarray(ids,dtype=np.intp)
  lens=np.linalg.norm(p[1:]-p[pa[1:]],axis=1)
  if np.any(lens<1e-7):raise ValueError('zero-length bone')
- ids=np.array([int(t['joint']) for t in targets]);v=np.array([t['position'] for t in targets],float)
- if v.shape!=(len(ids),3) or np.any(ids<0) or np.any(ids>=len(p)) or not np.isfinite(v).all():raise ValueError('targets')
+ v=np.array([t['position'] for t in targets],float)
+ if v.shape!=(len(ids),3) or not np.isfinite(v).all():raise ValueError('targets')
  def unpack(z):return np.vstack([p[0],z.reshape(-1,3)]) if root_fixed else z.reshape(-1,3)
  def residual(z):
   q=unpack(z)
