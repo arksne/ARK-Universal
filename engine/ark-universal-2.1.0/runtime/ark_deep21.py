@@ -85,15 +85,15 @@ def landmark_projection(points,views,max_p95_px=3):
   rows.append({'id':v['id'],'holdout':holdout,'p95_px':p95,'max_px':float(err.max()),'pass':p95<=max_p95_px})
  return {'pass':bool(rows and any(x['holdout'] for x in rows) and all(x['pass'] for x in rows)),'views':rows,'scope':'explicit correspondences, not automatic detection'}
 def regional_compare(root,reference,candidate,regions,output,max_mean_delta=8,min_iou=.9):
- from ark_quality3 import read_rgba
+ from ark_quality3 import read_rgba,foreground_mask,image_lab
  a=read_rgba(root,reference);b=read_rgba(root,candidate)
  if a.shape!=b.shape or not regions:raise ValueError('aligned images')
- diff=np.linalg.norm(cv2.cvtColor(a[:,:,:3].astype(np.float32)/255,cv2.COLOR_BGR2LAB)-cv2.cvtColor(b[:,:,:3].astype(np.float32)/255,cv2.COLOR_BGR2LAB),axis=2)
+ diff=np.linalg.norm(image_lab(a)-image_lab(b),axis=2)
  heat=np.zeros(a.shape[:2],np.float32);rows=[]
  for r in regions:
   x,y,w,h=map(int,r['rect'])
   if min(x,y)<0 or min(w,h)<1 or x+w>a.shape[1] or y+h>a.shape[0]:raise ValueError('region bounds')
-  aa=a[y:y+h,x:x+w,3]>127;bb=b[y:y+h,x:x+w,3]>127;inter=aa&bb;union=aa|bb
+  aa=foreground_mask(a[y:y+h,x:x+w]);bb=foreground_mask(b[y:y+h,x:x+w]);inter=aa&bb;union=aa|bb
   if not union.any():raise ValueError('empty region')
   de=diff[y:y+h,x:x+w];e=float(de[inter].mean()) if inter.any() else 100.;iou=float(inter.sum()/union.sum())
   heat[y:y+h,x:x+w]=np.maximum(heat[y:y+h,x:x+w],np.where(aa^bb,100,np.where(inter,de,0)))

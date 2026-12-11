@@ -102,6 +102,32 @@ class RouteFixtures(unittest.TestCase):
  def test_appearance_compare(self):
   self.images();self.assertAlmostEqual(self.run_op('appearance_compare',dict(reference='ref.png',candidate='same.png'))['iou'],1)
   self.run_op('appearance_compare',dict(reference='ref.png',candidate='bad.png'),False)
+ def depth_comparison(self,op):
+  # Scale equivalent channel values across both PNG encodings. Keep mask edges inside the frame.
+  dark=np.zeros((32,32,4),np.uint8);dark[4:28,4:28]=[32,32,32,128];dark[4:28,4:12,3]=127
+  light=dark.copy();light[4:28,4:28,:3]=192
+  for name,im in [('dark',dark),('light',light)]:
+   hi=im.astype(np.uint16)*257
+   hi[im[:,:,3]==127,3]=32767;hi[im[:,:,3]==128,3]=32768
+   for depth,img in [(8,im),(16,hi)]:
+    self.assertTrue(cv2.imwrite(str(self.root/f'{name}{depth}.png'),img))
+  def compare(ref,candidate,expected):
+   args=dict(reference=ref+'.png',candidate=candidate+'.png')
+   if op=='regional_compare':
+    args.update(regions=[dict(id='all',rect=[0,0,32,32])],output=f'heat{self.seq}.png')
+   report=self.run_op(op,args,expected)
+   return report['regions'][0] if op=='regional_compare' else report
+  with self.subTest(case='mixed depth and half-alpha boundary'):
+   same=compare('dark8','dark16',True)
+   self.assertEqual((same['iou'],same['mean_delta_e']),(1.,0.))
+  with self.subTest(case='16-bit gray contrast'):
+   baseline=compare('dark8','light8',False);changed=compare('dark16','light16',False)
+   self.assertGreater(baseline['mean_delta_e'],50)
+   self.assertAlmostEqual(changed['mean_delta_e'],baseline['mean_delta_e'],places=3)
+ def test_appearance_compare_png_depth(self):
+  self.depth_comparison('appearance_compare')
+ def test_regional_compare_png_depth(self):
+  self.depth_comparison('regional_compare')
  def test_compare_rgb(self):
   self.images();args=dict(reference='ref.png',candidate='same.png',regions=[dict(id='center',rect=[16,16,32,32],fire=True)])
   self.run_op('compare_rgb',args);self.run_op('compare_rgb',{**args,'candidate':'bad.png'},False)
