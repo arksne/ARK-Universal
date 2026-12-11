@@ -78,6 +78,40 @@ class RouteFixtures(unittest.TestCase):
   self.images();r=self.run_op('render_mask',dict(source='ref.png',mask_output='mask.png'))
   self.assertEqual(r['coverage'],.25);self.assertEqual(int(np.count_nonzero(cv2.imread(str(self.root/'mask.png'),0))),1024)
   with self.assertRaises(ValueError):self.run_op('render_mask',dict(source='ref.png',mask_output='mask2.png',alpha_threshold=0))
+ def render_fidelity_fixture(self):
+  asset=self.root/'asset.bin';asset.write_bytes(b'synthetic asset fixture')
+  sha=lambda path:hashlib.sha256(path.read_bytes()).hexdigest()
+  source_sha=sha(asset);views=[];records=[]
+  for view_id,start in [('front',4),('side',16)]:
+   mask=np.zeros((32,32),np.uint8);mask[8:24,start:start+10]=255
+   rgba=np.zeros((32,32,4),np.uint8);rgba[:,:,3]=mask
+   ref=f'{view_id}-ref.png';render=f'{view_id}.png'
+   self.assertTrue(cv2.imwrite(str(self.root/ref),mask))
+   self.assertTrue(cv2.imwrite(str(self.root/render),rgba))
+   views.append({'id':view_id,'reference':ref})
+   records.append(dict(id=view_id,file=render,sha256=sha(self.root/render),asset_sha256=source_sha))
+  manifest={'pass':True,'source_sha256':source_sha,'views':records}
+  args=dict(asset=asset.name,render_manifest='manifest.json',views=views,required=['front','side'],holdout=['side'])
+  return args,manifest
+ def test_render_fidelity_unique_views(self):
+  args,manifest=self.render_fidelity_fixture()
+  (self.root/'manifest.json').write_text(json.dumps(manifest),encoding='utf-8')
+  report=self.run_op('render_fidelity',args)
+  self.assertEqual(report['source_sha256'],manifest['source_sha256'])
+  self.assertEqual([(v['id'],v['holdout'],v['iou'],v['edge_p95_px']) for v in report['views']],
+                   [('front',False,1.0,0.0),('side',True,1.0,0.0)])
+  self.assertEqual([v['render_sha256'] for v in report['views']],[v['sha256'] for v in manifest['views']])
+ def test_render_fidelity_rejects_duplicate_manifest_view(self):
+  args,manifest=self.render_fidelity_fixture()
+  # The duplicate must be rejected before either record can win by its position.
+  front,side=manifest['views'];duplicate={**side,'file':'not-produced.png'}
+  for i,pair in enumerate([(duplicate,side),(side,duplicate)]):
+   with self.subTest(order=i):
+    (self.root/'manifest.json').write_text(json.dumps({**manifest,'views':[front,*pair]}),encoding='utf-8')
+    out=f'duplicate-{i}.json'
+    with self.assertRaisesRegex(ValueError,'duplicate render manifest view id: side'):
+     a.run({'operation':'render_fidelity','args':args,'output':out},self.root)
+    self.assertFalse((self.root/out).exists())
  def test_sculpt_strokes(self):
   args=dict(vertices=[[0,0,0],[.1,0,0],[0,.1,0]],normals=[[0,0,1]]*3,edges=[[0,1],[1,2],[2,0]],strokes=[dict(brush='clay',radius=.05,strength=.01,path=[[0,0,0]])])
   r=self.run_op('sculpt_strokes',args);self.assertAlmostEqual(r['vertices'][0][2],.01)
