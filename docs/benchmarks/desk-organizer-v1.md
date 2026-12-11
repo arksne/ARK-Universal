@@ -82,3 +82,25 @@ These public, sharp-edged controls test geometry extraction only. They do not lo
 From the repository root, run `python -B docs/benchmarks/evaluator/export_participant_packet.py participant.txt` with a new output path. The exporter validates the v1 prompt digest before creating the file and writes its 973 UTF-8 bytes directly with LF endings. It refuses an existing destination; no shell redirection is needed. Record SHA-256 `8b3839d6a3f09384795ae61486ca118801a534aac98c508f7330e586033dd7bb` on the operator run card, not in the packet.
 
 Give each arm only `participant.txt`, never this page or the evaluator directory. Exporting the brief does not enforce workspace isolation, generate a schedule, or run a trial.
+
+## Operator tool: freeze the trial order
+
+Before collecting any attempts, choose a random 128-bit seed once and save it as
+32 lowercase hexadecimal characters (optional single LF/CRLF) in an operator-only
+directory **outside** the checkout and all participant/reviewer workspaces. With
+that directory's access controls already in place, run from the repository root:
+
+```powershell
+python -B docs/benchmarks/evaluator/prepare_trial_order.py C:\PrivateRun\seed.txt C:\PrivateRun\order.json
+```
+
+The tool validates the frozen brief, then creates a new UTF-8 JSON schedule with
+its schema, seed, prompt SHA-256 and twelve block/position/arm rows, marked
+`NOT_RUN`. It never overwrites a file or prints the order. For each 1-based
+block, sort A/B/C/D by ascending SHA-256 bytes of the ASCII string
+`desk-organizer-v1/schedule-1:<seed>:<block>:<arm>`, using the arm letter as
+tie-breaker. Each arm occurs once per block; a block order can repeat.
+
+Keep seed and order with the sealed run card; do not commit them, pass them to
+participants or blind reviewers, or derive anonymous artifact IDs from the seed.
+Preparing an order neither enforces isolation nor launches or scores a trial.
