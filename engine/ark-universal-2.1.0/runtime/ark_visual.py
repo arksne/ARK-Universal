@@ -102,7 +102,12 @@ def render_fidelity(root,asset,render_manifest,views,required,holdout,min_iou=.9
  import json
  ap=safe(root,asset);h=digest(ap);manifest=json.loads(safe(root,render_manifest).read_text(encoding='utf-8-sig'))
  if manifest.get('pass') is not True or manifest.get('source_sha256')!=h:raise ValueError('unbound render manifest')
- records={x['id']:x for x in manifest['views']};ids=[x['id'] for x in views]
+ records={}
+ for record in manifest['views']:
+  view_id=record['id']
+  if view_id in records:raise ValueError(f'duplicate render manifest view id: {view_id}')
+  records[view_id]=record
+ ids=[x['id'] for x in views]
  if not required or not holdout or not set(holdout)<=set(required) or len(set(ids))!=len(ids) or not set(required)<=set(ids):raise ValueError('required views and declared holdout')
  rows=[]
  for v in views:
