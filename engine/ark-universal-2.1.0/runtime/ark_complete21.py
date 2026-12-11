@@ -103,7 +103,7 @@ def bounded_repair(root,reference,candidate,regions,output,steps=8,min_iou=.95,m
  """Explicit per-region appearance correction with bounded color gain; independent holdout excluded.
  Does not mutate source or approve artistic quality."""
  import cv2
- from ark_quality3 import read_rgba
+ from ark_quality3 import read_rgba,foreground_mask,image_lab,_channel_max
  a=read_rgba(root,reference);b=read_rgba(root,candidate)
  if a.shape!=b.shape or not 1<=steps<=12 or not regions:raise ValueError('input')
  train=[r for r in regions if not r.get('holdout')];held=[r for r in regions if r.get('holdout')]
@@ -111,19 +111,20 @@ def bounded_repair(root,reference,candidate,regions,output,steps=8,min_iou=.95,m
  def metric(im,rs):
   out=[]
   for r in rs:
-   x,y,w,h=map(int,r['rect']);aa=a[y:y+h,x:x+w];bb=im[y:y+h,x:x+w];am=aa[:,:,3]>127;bm=bb[:,:,3]>127;mask=am&bm
+   x,y,w,h=map(int,r['rect']);aa=a[y:y+h,x:x+w];bb=im[y:y+h,x:x+w];am=foreground_mask(aa);bm=foreground_mask(bb);mask=am&bm
    if not mask.any():raise ValueError('empty overlap')
-   lab=lambda t:cv2.cvtColor(t[:,:,:3].astype(np.float32)/255,cv2.COLOR_BGR2LAB)
-   de=float(np.linalg.norm(lab(aa)[mask]-lab(bb)[mask],axis=1).mean());out.append({'id':r['id'],'mean_delta_e':de,'iou':float(mask.sum()/(am|bm).sum())})
+   de=float(np.linalg.norm(image_lab(aa)[mask]-image_lab(bb)[mask],axis=1).mean());out.append({'id':r['id'],'mean_delta_e':de,'iou':float(mask.sum()/(am|bm).sum())})
   return out
  base=metric(b,train);best=b.copy();score=np.mean([x['mean_delta_e'] for x in base]);history=[]
  # Global RGB channel gain fitted only on training pixels; no painted replacement or reference copying.
  X=[];Y=[]
  for r in train:
-  x,y,w,h=map(int,r['rect']);aa=a[y:y+h,x:x+w];bb=b[y:y+h,x:x+w];mask=(aa[:,:,3]>127)&(bb[:,:,3]>127);X.append(bb[mask,:3]);Y.append(aa[mask,:3])
- X=np.concatenate(X).astype(float);Y=np.concatenate(Y).astype(float);gain=np.clip((X*Y).sum(0)/np.maximum((X*X).sum(0),1),.5,2.)
+  x,y,w,h=map(int,r['rect']);aa=a[y:y+h,x:x+w];bb=b[y:y+h,x:x+w];mask=foreground_mask(aa)&foreground_mask(bb);X.append(bb[mask,:3]);Y.append(aa[mask,:3])
+ # Fit in 8-bit-equivalent units so the denominator floor is independent of PNG depth.
+ limit=_channel_max(b)
+ X=np.concatenate(X).astype(float)/(limit/255);Y=np.concatenate(Y).astype(float)/(_channel_max(a)/255);gain=np.clip((X*Y).sum(0)/np.maximum((X*X).sum(0),1),.5,2.)
  for t in np.linspace(0,1,steps+1)[1:]:
-  im=b.copy();im[:,:,:3]=np.uint8(np.clip(b[:,:,:3]*(1+t*(gain-1)),0,255));s=float(np.mean([r['mean_delta_e'] for r in metric(im,train)]));history.append(s)
+  im=b.copy();im[:,:,:3]=np.clip(b[:,:,:3]*(1+t*(gain-1)),0,limit).astype(b.dtype);s=float(np.mean([r['mean_delta_e'] for r in metric(im,train)]));history.append(s)
   if s<score:score=s;best=im
  out=safe(root,output)
  if out.exists() or out.suffix!='.png':raise ValueError('new output')
