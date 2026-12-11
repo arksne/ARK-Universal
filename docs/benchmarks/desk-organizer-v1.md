@@ -64,3 +64,15 @@ participant code or self-reports. This checker does not read GLB, verify measure
 provenance, or certify geometry between probes. Its analytic tests are not the
 private Blender controls, camera calibration, or blind trials required above.
 Keep this whole directory off all participant machines. Comparison status: **NOT_RUN**.
+
+## Operator smoke: measure two public GLB controls in Blender
+
+From the repository root with Blender on PATH (or pass `--blender` and its absolute executable path):
+
+```powershell
+python -B docs/benchmarks/evaluator/blender_glb_controls.py
+```
+
+This local smoke generates two original, uncompressed fixtures in a disposable directory, then reimports **each** GLB in a separate factory-clean, autoexec-disabled Blender process. It measures world-space mesh bounds and casts the same 41 rays through the imported triangles. The complete control must pass; removing only the rear tab must change exactly three hits from 28 to 10 mm, with all other hits and bounds unchanged within 0.001 mm. The final JSON prints per-run asset, measurement, script and scorer SHA-256 hashes and the Blender version. Blender is not installed by the portable CI workflow.
+
+These public, sharp-edged controls test geometry extraction only. They do not load submissions, test appearance, stand in for the private camera/controls or run any of the four comparison arms. Keep the evaluator out of participant workspaces. Stage 8 comparison: **NOT_RUN**.
