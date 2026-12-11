@@ -121,6 +121,32 @@ class RouteFixtures(unittest.TestCase):
   r=self.run_op('reference_segment',dict(source='ref.png',rect=[12,12,40,40],mask_output='seg.png'))
   self.assertAlmostEqual(r['coverage'],.25,delta=.03)
   with self.assertRaises(ValueError):self.run_op('reference_segment',dict(source='ref.png',rect=[0,0,64,64],mask_output='badseg.png'))
+ def test_fit_ellipsoid_mesh_format_preflight_and_retry(self):
+  # Known orthographic ellipses: each pixel is 1/8 m, with axes 2, 1.5, 1 m.
+  y,x=np.ogrid[:48,:64];views=[]
+  for plane,ry in [('XY',12),('XZ',8)]:
+   mask=((x-32)**2*ry**2+(y-24)**2*16**2 <= (16*ry)**2).astype(np.uint8)*255
+   ref=f'{plane}-ref.png';candidate=f'{plane}-fit.png'
+   self.assertTrue(cv2.imwrite(str(self.root/ref),mask))
+   views.append(dict(plane=plane,reference=ref,center_px=[32,24],pixels_per_m=8,candidate_output=candidate))
+  args=dict(views=views,initial_axes=[2,1.5,1],bounds=[[1,3],[1,2],[.5,1.5]],max_evaluations=30,mesh_output='fit.obj')
+  job=dict(operation='fit_ellipsoid_views',args=args,output='fit-report.json')
+  with self.assertRaisesRegex(ValueError,'new ply required'):
+   a.run(job,self.root)
+  self.assertEqual({p.name for p in self.root.iterdir()},{v['reference'] for v in views})
+
+  # Correct only the mesh filename; no cleanup or renamed candidate outputs.
+  args['mesh_output']='fit.ply'
+  report=a.run(job,self.root)
+  self.assertIs(report['pass'],True)
+  self.assertEqual(json.loads((self.root/job['output']).read_text()),report)
+  self.assertEqual([(v['id'],v['iou'],v['edge_p95_px']) for v in report['views']],
+                   [('XY',1.0,0.0),('XZ',1.0,0.0)])
+  for v in views:
+   np.testing.assert_array_equal(cv2.imread(str(self.root/v['candidate_output']),0),cv2.imread(str(self.root/v['reference']),0))
+  mesh=self.root/'fit.ply'
+  self.assertEqual(report['mesh']['sha256'],hashlib.sha256(mesh.read_bytes()).hexdigest())
+  np.testing.assert_allclose(trimesh.load_mesh(mesh).extents,[4,3,2],rtol=1e-6)
  def test_surface_distance(self):
   m=trimesh.creation.box();m.export(self.root/'a.ply');m.export(self.root/'b.ply')
   # sampling-based nearest-surface distance, not point-to-point identity.
