@@ -2,6 +2,7 @@
 // long-running commands survive server restarts. Writes UTF-8 logs + exit.json.
 import fs from 'node:fs';
 import path from 'node:path';
+import { writeHeartbeatSync } from './heartbeat.mjs';
 import { spawn } from 'node:child_process';
 import {psRun,writeJsonAtomicSync,truncateUtf8} from './util.js';
 
@@ -82,7 +83,7 @@ child.stderr.on('data',buf=>boundedWrite(errStream,errDec.decode(buf),true));
 
 let finishing=false, busy=false, status='running', startTicks=null;
 const live=()=>!finishing && child.pid && child.exitCode===null && child.signalCode===null;
-const heartbeat=()=>receipt('heartbeat.json',{at:new Date().toISOString(),child_pid:child.pid??null,status});
+const heartbeat=()=>writeHeartbeatSync(taskDir,{...identity,at:new Date().toISOString(),child_pid:child.pid??null,status});
 const identityPromise=(process.platform==='win32' && live()
  ? psRun('proc.ps1','identity',{pid:child.pid},{timeoutMs:4000}).then(r=>{if(r.ok && live())startTicks=r.start_ticks;}).catch(()=>{})
  : Promise.resolve());

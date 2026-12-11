@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {TaskManager} from '../src/core/tasks.js';
+import {writeHeartbeatSync} from '../src/core/heartbeat.mjs';
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'ark-task-audit-'));
 let pass=0,fail=0;
 async function test(name,fn){try{await fn();console.log('PASS',name);pass++}catch(e){console.log('FAIL',name,e.message);fail++}}
@@ -57,6 +58,31 @@ try{
   const x=await manager.start({command:process.execPath,args:['-e','process.exit(7)']});
   const m=await manager.wait(x.id,10000);
   assert.equal(m.status,'failed');assert.equal(m.exit_code,7);assert.equal(m.receipt_verified,true);
+ });
+ await test('heartbeat retries only the staged Windows rename',()=>{
+  const d=fs.mkdtempSync(path.join(root,'heartbeat-'));
+  const target=path.join(d,'heartbeat.json'), before='{"at":"old"}', next={at:'new',status:'running'};
+  fs.writeFileSync(target,before);
+  const staged=[], waits=[];
+  writeHeartbeatSync(d,next,{platform:'win32',wait:ms=>waits.push(ms),renameSync:(temp,dest)=>{
+   assert.equal(dest,target);assert.equal(fs.readFileSync(dest,'utf8'),before);
+   assert.equal(fs.readFileSync(temp,'utf8'),JSON.stringify(next,null,2));staged.push(temp);
+   if(staged.length<=2)throw Object.assign(Error('fixture contention'),{code:staged.length===1?'EPERM':'EBUSY'});
+   fs.renameSync(temp,dest);
+  }});
+  assert.deepEqual(waits,[10,20]);assert.equal(staged.length,3);assert.equal(new Set(staged).size,1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(target,'utf8')),next);assert.deepEqual(fs.readdirSync(d),['heartbeat.json']);
+ });
+ await test('failed heartbeat retains last snapshot and surfaces the rename error',()=>{
+  for(const [platform,code,attempts] of [['win32','EPERM',3],['win32','EIO',1],['linux','EBUSY',1]]){
+   const d=fs.mkdtempSync(path.join(root,'heartbeat-')), target=path.join(d,'heartbeat.json');
+   const before='{"at":"old"}', cause=Object.assign(Error('injected rename error'),{code});
+   fs.writeFileSync(target,before);let calls=0,waits=0;
+   assert.throws(()=>writeHeartbeatSync(d,{at:'new'},{platform,
+    wait:()=>{waits++},renameSync:()=>{calls++;throw cause}}),e=>e===cause);
+   assert.equal(calls,attempts);assert.equal(waits,attempts-1);
+   assert.equal(fs.readFileSync(target,'utf8'),before);assert.deepEqual(fs.readdirSync(d),['heartbeat.json']);
+  }
  });
  await test('phase diagnostic preserves the underlying error',async()=>{
   const cause=new Error('synthetic failure');
