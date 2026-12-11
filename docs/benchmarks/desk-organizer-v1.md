@@ -76,3 +76,9 @@ python -B docs/benchmarks/evaluator/blender_glb_controls.py
 This local smoke generates two original, uncompressed fixtures in a disposable directory, then reimports **each** GLB in a separate factory-clean, autoexec-disabled Blender process. It measures world-space mesh bounds and casts the same 41 rays through the imported triangles. The complete control must pass; removing only the rear tab must change exactly three hits from 28 to 10 mm, with all other hits and bounds unchanged within 0.001 mm. The final JSON prints per-run asset, measurement, script and scorer SHA-256 hashes and the Blender version. Blender is not installed by the portable CI workflow.
 
 These public, sharp-edged controls test geometry extraction only. They do not load submissions, test appearance, stand in for the private camera/controls or run any of the four comparison arms. Keep the evaluator out of participant workspaces. Stage 8 comparison: **NOT_RUN**.
+
+## Operator tool: export the participant input
+
+From the repository root, run `python -B docs/benchmarks/evaluator/export_participant_packet.py participant.txt` with a new output path. The exporter validates the v1 prompt digest before creating the file and writes its 973 UTF-8 bytes directly with LF endings. It refuses an existing destination; no shell redirection is needed. Record SHA-256 `8b3839d6a3f09384795ae61486ca118801a534aac98c508f7330e586033dd7bb` on the operator run card, not in the packet.
+
+Give each arm only `participant.txt`, never this page or the evaluator directory. Exporting the brief does not enforce workspace isolation, generate a schedule, or run a trial.
