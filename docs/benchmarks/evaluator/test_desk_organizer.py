@@ -2,8 +2,11 @@
 import io
 import json
 import math
+import tempfile
 import unittest
+from pathlib import Path
 
+from blender_glb_controls import receipt
 import desk_organizer as checker
 
 
@@ -92,3 +95,62 @@ class AnalyticControlTests(unittest.TestCase):
             output = io.StringIO()
             self.assertEqual(checker.check_stream(io.StringIO(data), output), code)
             self.assertEqual(json.loads(output.getvalue())["status"], status)
+
+
+class ControlReceiptTests(unittest.TestCase):
+    """Synthetic first hits and placeholder bytes, not an actual Blender run."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        xy = {name: (x, y) for name, x, y in checker.probe_points()}
+        for variant in ("complete", "no-tab", "slot-web", "cup-cap"):
+            data = control(tab=variant != "no-tab")
+            for hit in data["hits"]:
+                x, y = xy[hit["id"]]
+                if variant == "slot-web" and hit["z"] is None:
+                    hit["z"] = 1
+                if variant == "cup-cap" and math.hypot(x - 42, y - 8) < 14:
+                    hit["z"] = 58
+            (self.root / (variant + ".glb")).write_bytes(variant.encode())
+            (self.root / (variant + ".json")).write_text(json.dumps(data), encoding="utf-8")
+
+    def test_all_control_deltas_and_original_tab_field(self):
+        result = receipt(self.root, "synthetic")
+        self.assertEqual(result["trial_status"], "NOT_RUN")
+        self.assertEqual(set(result["files_sha256"]), {p.name for p in self.root.iterdir()})
+        changes = result["changes_by_variant_mm"]
+        self.assertEqual(changes["no-tab"], result["changed_heights_mm"])
+        self.assertEqual(changes["no-tab"], {key: [28, 10] for key in
+                                            ("tab.center", "tab.top.left", "tab.top.right")})
+        self.assertEqual(changes["slot-web"], {key: [None, 1] for key in
+            ("slot.center", "slot.corner.left.front", "slot.corner.left.rear",
+             "slot.corner.right.front", "slot.corner.right.rear")})
+        self.assertEqual(changes["cup-cap"], {key: [10, 58] for key in
+                                             ["cup.center"] + [f"cup.r12.{i}" for i in range(8)]})
+
+    def test_reject_drift_even_when_scorer_mismatches_are_unchanged(self):
+        for variant, name, value in (("slot-web", "slot.center", 0.9),
+                                     ("cup-cap", "cup.r12.4", 57.9),
+                                     ("no-tab", "tab.center", 10.1),
+                                     ("cup-cap", "slot.base.left", 10.1),
+                                     ("slot-web", None, 58.1)):
+            path = self.root / (variant + ".json")
+            original = path.read_bytes()
+            data = json.loads(original)
+            verdict = checker.score(data)
+            if name is None:
+                data["bounds"][1][2] = value
+            else:
+                next(h for h in data["hits"] if h["id"] == name)["z"] = value
+            self.assertEqual(checker.score(data), verdict)
+            path.write_text(json.dumps(data), encoding="utf-8")
+            with self.subTest(variant=variant, name=name), self.assertRaises(ValueError):
+                receipt(self.root, "synthetic")
+            path.write_bytes(original)
+
+    def test_reject_wrong_negative_control(self):
+        (self.root / "cup-cap.json").write_bytes((self.root / "slot-web.json").read_bytes())
+        with self.assertRaises(ValueError):
+            receipt(self.root, "synthetic")
