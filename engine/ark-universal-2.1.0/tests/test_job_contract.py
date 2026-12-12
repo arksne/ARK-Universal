@@ -50,6 +50,32 @@ class Contracts(unittest.TestCase):
   manifest.write_text('{"report":"result.json"}')
   self.launcher('validate',path,2)
   self.assertEqual(set(self.root.iterdir()),{path,manifest})
+ def cloth_panels(self):
+  return [dict(id=name,pattern=[[0,0],[.1,0],[0,.1]],faces=[[0,1,2]],
+   initial=[[s*.002,0,1],[s*.102,0,1],[s*.002,.1,1]],pins=[0,2]) for name,s in [('A',-1),('B',1)]]
+ def test_native_cloth_panel_offsets(self):
+  # The Blender worker's JSON assembly step, not a cloth simulation.
+  from ark_cloth_panels21 import assemble_panels
+  a,b=self.cloth_panels()
+  b['pattern'].append([.1,.1]);b['initial'].append([.102,.1,1])
+  b['faces'].append([1,3,2]);b['pins']=[0,3]
+  verts,faces,uv,pins,offset=assemble_panels([a,b])
+  self.assertEqual(pins,[0,2,3,6]);self.assertEqual(offset,{'A':(0,3),'B':(3,4)})
+  self.assertEqual(verts,a['initial']+b['initial']);self.assertEqual(uv,a['pattern']+b['pattern'])
+  self.assertEqual(faces,[(0,1,2),(3,4,5),(4,6,5)])
+  del a['pins'];self.assertEqual(assemble_panels([a,b])[3],[3,6])
+  b['pins']=[];self.assertEqual(assemble_panels([a,b])[3],[])
+ def test_native_cloth_pins_are_panel_local(self):
+  from ark_cloth_panels21 import assemble_panels
+  for side in (0,1):
+   for pins in ([0,2,4],[3],[-2],[True],[False],[1.0],[1.5],['1'],[None],None,False,{},''):
+    with self.subTest(side=side,pins=pins):
+     panels=self.cloth_panels();panels[side]['pins']=pins
+     with self.assertRaisesRegex(ValueError,'panel pin'):assemble_panels(panels)
+   for field in ('pattern','initial'):
+    with self.subTest(side=side,extra=field):
+     panels=self.cloth_panels();panels[side][field].append(panels[side][field][0])
+     with self.assertRaisesRegex(ValueError,'panel vertex count'):assemble_panels(panels)
  def test_unknown_job_field(self):
   with self.assertRaises(ValueError):a.run(self.job('capabilities',typo=True),self.root)
   self.assertFalse((self.root/'result.json').exists())
