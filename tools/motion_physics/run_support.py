@@ -27,9 +27,10 @@ else:
 SCOPE = ("Static COM over fixed declared contact anchors and 3D marker drift under a synchronized "
          "rigid-root model. Native poses measured only at the listed times. No dynamics, contact "
          "detection, collision, lock, continuous native playback or artistic approval.")
+CHAIN_SCOPE = SCOPE.replace("rigid-root", "rigid-chain")
 FIELDS = {"schema", "blend_sha256", "motion_profile_sha256", "blender", "scene", "armature",
           "action", "fps", "gravity_m_s2", "first", "last", "channels", "cuts", "model_reason",
-          "roots", "frames", "adaptive"}
+          "frames", "adaptive"}
 
 
 encode = support_audit.encode
@@ -39,10 +40,14 @@ def _text(v):
     return type(v) is str and v.strip() and "\0" not in v
 
 
-def _verify(receipt, motion, hashes):
+def _verify(receipt, motion, hashes, *, rigid_chains=False):
     """Reconstruct the probe order from the action, not from any asserted verdict."""
     r = receipt
-    require(type(r) is dict and r.keys() == FIELDS and r["schema"] == "ark.support-native.v1"
+    # The operator picks the model. A worker cannot switch the requested
+    # scope, including on unsupported takes with no eligible model.
+    key = "chains" if rigid_chains else "roots"
+    schema = "ark.support-native-chains.v1" if rigid_chains else "ark.support-native.v1"
+    require(type(r) is dict and r.keys() == FIELDS | {key} and r["schema"] == schema
             and all(r[k] == v for k, v in hashes.items())
             and type(r["first"]) is type(r["last"]) is int
             and all(r[k] == motion[k] for k in ("armature", "first", "last"))
@@ -55,13 +60,13 @@ def _verify(receipt, motion, hashes):
     cuts, fixed, timing = support_audit.schedule(motion, r["channels"])
     require(encode(cuts) == encode(r["cuts"]) and (r["action"] or not r["channels"]),
             "native key schedule changed")
-    reason, roots = r["model_reason"], r["roots"]
+    reason, model = r["model_reason"], r[key]
     require((timing is None or reason == timing) and
-            ((_text(reason) and roots is None)
-             or (reason is None and r["blender"] == "4.3.2" and r["action"] and roots)),
+            ((_text(reason) and model is None)
+             or (reason is None and r["blender"] == "4.3.2" and r["action"] and model)),
             "unsupported model, time domain or worker")
-    if roots is not None:
-        support_audit.check_channels(motion, roots, cuts, r["channels"])
+    if model is not None:
+        support_audit.check_channels(motion, model, cuts, r["channels"], rigid_chains=rigid_chains)
     rows, adaptive = r["frames"], r["adaptive"]
     require(type(rows) is list and 2 <= len(rows) <= support_audit.MAX_TIMES
             and type(adaptive) is list and len(adaptive) <= 1025, "invalid observation count")
@@ -71,15 +76,16 @@ def _verify(receipt, motion, hashes):
     return times, fixed
 
 
-def _evaluate(r, motion):
+def _evaluate(r, motion, *, rigid_chains=False):
     """Use only the measured raw rows, corroborated by a fresh background load."""
-    rows, cuts, adaptive, roots = (r[k] for k in ("frames", "cuts", "adaptive", "roots"))
+    rows, cuts, adaptive = (r[k] for k in ("frames", "cuts", "adaptive"))
+    model = r["chains" if rigid_chains else "roots"]
     timeline = support_timeline.summarize(motion, rows, cuts, adaptive, r["fps"])
     proof, probes = None, []
-    if roots is not None:
+    if model is not None:
         by_time = {row["frame"]: row for row in rows}
-        proof, probes = support_audit.sweep(motion, roots, cuts, by_time.__getitem__)
-        support_audit.check_additional(motion, roots, cuts, rows, probes, proof)
+        proof, probes = support_audit.sweep(motion, model, cuts, by_time.__getitem__, rigid_chains=rigid_chains)
+        support_audit.check_additional(motion, model, cuts, rows, probes, proof, rigid_chains=rigid_chains)
     require(probes == adaptive, "adaptive support probes did not replay")
     witness = timeline["witness"]
     if witness is not None:
@@ -94,7 +100,9 @@ def _evaluate(r, motion):
     return dict(status=status, reason=reason, timeline=timeline, sweep=proof, witness=witness)
 
 
-def audit(exe, blend, profile):
+def audit(exe, blend, profile, *, rigid_chains=False):
+    require(type(rigid_chains) is bool, "expected a boolean chain mode")
+    flags = ("--rigid-chains",) if rigid_chains else ()
     motion, profile_hash = read_input(profile)
     support_audit.validate_motion(motion)
     require(blend.suffix.lower() == ".blend" and blend.is_file() and not blend.is_symlink(),
@@ -108,27 +116,29 @@ def audit(exe, blend, profile):
 
     def load(path, *extra):
         blender(exe, "blender_support_audit.py", "--blend", blend, "--motion-profile", profile,
-                "--report", path, *extra)
+                "--report", path, *flags, *extra)
         unchanged()
         return read_input(path)
 
     with tempfile.TemporaryDirectory(prefix="ark-support-") as tmp:
         root = Path(tmp)
         first, first_hash = load(root / "native.json")
-        times, fixed = _verify(first, motion, hashes)
+        times, fixed = _verify(first, motion, hashes, rigid_chains=rigid_chains)
         request = root / "times.json"
         request.write_bytes(encode(times))
         # No model, verdict, anchors or pose from the first process is
         # provided to the second. Even unexpected violations must replay.
         again, replay_hash = load(root / "replay.json", "--times", request)
         require(encode(again) == encode(dict(first, adaptive=[])), "native support observations changed on replay")
-        result = _evaluate(dict(again, adaptive=first["adaptive"]), motion)
+        result = _evaluate(dict(again, adaptive=first["adaptive"]), motion, rigid_chains=rigid_chains)
     unchanged()
     fields = {k: v for k, v in first.items() if k not in ("schema", "frames")}
     coverage = dict(fixed_times=fixed, observation_count=len(times),
                     sweep_options=support_audit.SWEEP_OPTIONS.copy(),
                     collision="NOT_TESTED", locks="NOT_TESTED", edits="NOT_APPLICABLE")
-    return dict(schema="ark.support-audit.v1", scope=SCOPE, **fields, **result, rechecked=True,
+    schema = "ark.support-audit-chains.v1" if rigid_chains else "ark.support-audit.v1"
+    scope = CHAIN_SCOPE if rigid_chains else SCOPE
+    return dict(schema=schema, scope=scope, **fields, **result, rechecked=True,
                 native_sha256=first_hash, replay_sha256=replay_hash, coverage=coverage,
                 observations=again["frames"], mass_segments=motion["mass_segments"],
                 contacts=motion["contacts"], support_options=motion["support_options"])
@@ -141,12 +151,14 @@ def main(argv=None):
                             ("--report", "new .json file in an existing directory")):
         parser.add_argument(flag, type=lambda name: Path(name).absolute(), required=True, help=help_text)
     parser.add_argument("--blender", default=os.environ.get("ARK_BLENDER_EXE") or "blender")
+    parser.add_argument("--rigid-chains", action="store_true",
+                        help="include parented rigid links (up to 8 bones per path); separate report schema")
     args = parser.parse_args(argv)
     try:
         path = args.report
         require(path.suffix.lower() == ".json" and path.parent.is_dir()
                 and not path.exists() and not path.is_symlink(), "expected a new .json in an existing directory")
-        result = audit(args.blender, args.blend, args.motion_profile)
+        result = audit(args.blender, args.blend, args.motion_profile, rigid_chains=args.rigid_chains)
         data = encode(result)
         require(all(p.is_file() and not p.is_symlink() and digest(p) == result[k]
                     for p, k in ((args.blend, "blend_sha256"), (args.motion_profile, "motion_profile_sha256"))),
@@ -157,7 +169,7 @@ def main(argv=None):
         print(f"motion support: {exc}", file=sys.stderr)
         return 2
     w, proof = result["witness"], result["sweep"]
-    summary = dict(status=result["status"], reason=result["reason"], scope=SCOPE,
+    summary = dict(status=result["status"], reason=result["reason"], scope=result["scope"],
                    observations=result["coverage"]["observation_count"], gaps=len(result["timeline"]["gaps"]),
                    witness_frame=w["frame"] if w else None, witness_issues=w["issues"] if w else [],
                    observed_min_margin_m=result["timeline"]["min_margin_m"],
