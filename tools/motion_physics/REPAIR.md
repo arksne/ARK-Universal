@@ -15,6 +15,11 @@ If fractional keys can hide the **original** crossing or a brief weight shift,
 use [`--require-keyed-sweep`](KEYED_SWEEP.md) instead. It discovers those
 keys before deciding whether to test any edits.
 
+When the load or a planted marker can move **between** those probes,
+choose [`--require-support-sweep`](SUPPORT_SWEEP.md). This includes the
+keyed mode and protects the requested static support and drift limits
+over each supported rigid motion span.
+
 ## Reproduce the loaded-sleeve control
 
 Use Python 3.12 and **Blender 4.3.2** from the repository root. Set
