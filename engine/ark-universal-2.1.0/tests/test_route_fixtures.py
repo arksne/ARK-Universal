@@ -136,6 +136,29 @@ class RouteFixtures(unittest.TestCase):
   args=dict(distance=[0,1],angle_rad=[0,2],radius=.5)
   self.assertEqual(self.run_op('rolling_qa',args)['max_slip_m'],0)
   self.run_op('rolling_qa',{**args,'angle_rad':[0,1]},False)
+ def test_texture_budget_exact_mip_payload(self):
+  # A thin tail continues down to 1x1 even when the source cannot be resized.
+  for w,h,bpp,size in [(4096,1,4,32764),(1,4096,4,32764),(3,3,4,40),(1,1,4,4),(7,5,3,126)]:
+   image=dict(id='map',width=w,height=h,bytes_per_pixel=bpp)
+   for limit in (size-1,size):
+    with self.subTest(w=w,h=h,bpp=bpp,limit=limit):
+     r=self.run_op('texture_budget',dict(images=[image],budget_mb=limit/1024**2),limit==size)
+     self.assertEqual((r['before_mb']*1024**2,r['after_mb']*1024**2),(size,size))
+     self.assertEqual((r['images'][0]['w'],r['images'][0]['h']),(w,h))
+ def test_texture_budget_uses_mip_cost_for_resizing(self):
+  # 2x16 costs 188 bytes vs 184 for 6x6 despite its smaller base area.
+  images=[dict(id='strip',width=2,height=16,min_side=1),dict(id='square',width=6,height=6,min_side=1)]
+  r=self.run_op('texture_budget',dict(images=images,budget_mb=244/1024**2))
+  self.assertEqual([(i['id'],i['w'],i['h']) for i in r['images']],[('strip',1,8),('square',6,6)])
+  self.assertEqual((r['before_mb']*1024**2,r['after_mb']*1024**2),(372,244))
+ def test_texture_budget_priority_and_resize_floor(self):
+  # 8x4 costs 172 bytes, 4x2 costs 44. min_side stops resizing, not mip accounting.
+  for priority,limit,shapes,size in [(1,216,[(4,2),(8,4)],216),(2,216,[(8,4),(4,2)],216),(2,87,[(4,2),(4,2)],88)]:
+   with self.subTest(priority=priority,limit=limit):
+    images=[dict(id='a',width=8,height=4,min_side=2,importance=priority),dict(id='b',width=8,height=4,min_side=2)]
+    r=self.run_op('texture_budget',dict(images=images,budget_mb=limit/1024**2),size<=limit)
+    self.assertEqual([(i['w'],i['h']) for i in r['images']],shapes)
+    self.assertEqual((r['before_mb']*1024**2,r['after_mb']*1024**2),(344,size))
  def test_budget_v4(self):
   self.run_op('budget_v4',dict(name='game',triangles=100,texture_px=1024,materials=2))
   self.run_op('budget_v4',dict(name='game',triangles=150001,texture_px=1024,materials=2),False)

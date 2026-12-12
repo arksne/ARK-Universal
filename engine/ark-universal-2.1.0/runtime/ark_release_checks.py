@@ -90,9 +90,13 @@ def _retarget():
  error=float(min(np.linalg.norm(end-expected),np.linalg.norm(end+expected)))
  return {'pass':bool(len(r['times_s'])==3 and error<1e-9 and np.allclose(np.linalg.norm(r['quaternions'],axis=-1),1)),'quaternion_error':error,'frames':len(r['times_s'])}
 def _texture():
- # 1024 square RGBA8 with mip approximation: 16/3 MiB before, 4/3 after halving.
+ # Independent RGBA8 square oracle: sum 1 + 4 + ... + 4**k texels, including 1x1.
  r=texture_budget([{'id':'fixture','width':1024,'height':1024,'min_side':256}],2)
- return {'pass':bool(r['pass'] and abs(r['before_mb']-16/3)<1e-9 and abs(r['after_mb']-4/3)<1e-9 and r['images'][0]['w']==512),'before_mib':r['before_mb'],'after_mib':r['after_mb']}
+ before_bytes=4*(4**11-1)//3
+ after_bytes=4*(4**10-1)//3
+ image=r['images'][0]
+ ok=r['pass'] and r['before_mb']*1024**2==before_bytes and r['after_mb']*1024**2==after_bytes
+ return {'pass':bool(ok and image['w']==image['h']==512),'before_mib':r['before_mb'],'after_mib':r['after_mb']}
 def _projection():
  p=[[0,0,0],[.2,.1,0]]
  v={'id':'held','holdout':True,'projection':[[100,0,0,64],[0,100,0,64],[0,0,0,1]],'pixels':[[64,64],[84,74]]}
