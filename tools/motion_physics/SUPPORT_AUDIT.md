@@ -5,6 +5,10 @@ armature with locked channels**. Give it segment masses and the times
 when each sole patch is planted. It writes one JSON report, not a
 `.blend`. No mesh, crossing, candidate edit or MCP server is needed.
 
+If the hand or sole has a moving parent, use the optional
+[chain model](SUPPORT_CHAINS.md) with `--rigid-chains`. The instructions
+below cover the default, root-only model.
+
 ## Try two loads on the same motion
 
 Use Python 3.12 and Blender **4.3.2** from the repository root. Use a new

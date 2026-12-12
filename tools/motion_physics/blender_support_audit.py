@@ -14,6 +14,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from blender_motion import digest, sample
 from blender_repair import _new
+from blender_rigid_sweep import _tracks, _translation
 from blender_support_sweep import _root
 from repair_key import publish, require
 from run import read_input
@@ -79,7 +80,7 @@ def _channels(action, first, last):
     return sorted(channels)
 
 
-def _roots(scene, rig, action, contributors, contacts, cuts):
+def _model_domain(scene, rig, action, contacts):
     """Narrower than the native diagnostic path. Edit locks do not mute evaluation."""
     require(bpy.app.version_string == "4.3.2", "expected Blender 4.3.2 for the support model")
     ad = rig.animation_data
@@ -105,6 +106,9 @@ def _roots(scene, rig, action, contributors, contacts, cuts):
                 and curve.is_valid and not curve.modifiers and not (curve.group and curve.group.mute)
                 and all(p.interpolation == "LINEAR" for p in curve.keyframe_points),
                 "expected active LINEAR local channels without modifiers")
+
+
+def _roots(rig, contributors, cuts):
     roots = {}
     for name in sorted(contributors):
         root = _root(rig, name, cuts)
@@ -113,17 +117,65 @@ def _roots(scene, rig, action, contributors, contacts, cuts):
     return roots
 
 
-def _check_replay(times, fixed, roots):
+def _chains(rig, contributors, motion, cuts, channels):
+    """Read every influencing joint, not just the profiled bones."""
+    import support_chains
+
+    shift = _translation(rig)
+    names = set()
+    for name in sorted(contributors):
+        pose = rig.pose.bones[name]
+        for _ in range(8):
+            names.add(pose.name)
+            require(len(names) <= 128, "more than 128 support chain joints")
+            pose = pose.parent
+            if not pose:
+                break
+        require(not pose, "expected at most eight joints per support path")
+
+    rows = {}
+    for name in sorted(names):
+        pose = rig.pose.bones[name]
+        bone, parent = pose.bone, pose.parent
+        require(not pose.constraints and not pose.is_in_ik_chain and tuple(pose.scale) == (1, 1, 1)
+                and bone.bbone_segments == 1 and not bone.bbone_custom_handle_start
+                and not bone.bbone_custom_handle_end and not pose.bbone_custom_handle_start
+                and not pose.bbone_custom_handle_end and bone.use_local_location
+                and bone.inherit_scale == "FULL" and bone.use_inherit_rotation
+                and bone.parent == (parent.bone if parent else None) and 0 < bone.length <= 10,
+                "expected unconstrained rigid joints with full inheritance and no B-Bone handles")
+        axis, angles, locations = _tracks(rig, pose, cuts, keyed=True)
+        if parent:
+            # Blender 4.3.2 armature.cc, BKE_bone_offset_matrix_get:
+            # bone.matrix is parent-relative, not the armature-relative
+            # matrix_local. Add the parent length in binary32 on a COPY.
+            basis = bone.matrix
+            offset = bone.head.copy()
+            offset.y += parent.bone.length
+        else:
+            rest = bone.matrix_local
+            basis = rest.to_3x3()
+            offset = [a + b for a, b in zip(shift, rest.translation)]
+        rows[name] = dict(parent=parent.name if parent else None, basis=[list(row) for row in basis],
+                          offset=list(offset), axis=axis, angles=angles, locations=locations, length=bone.length)
+
+    # Check the same numeric, topology and channel contract on discovery
+    # and fresh replay. Unsupported chains retain the native diagnostics.
+    support_chains.validate(rows, motion, cuts, channels)
+    return rows
+
+
+def _check_replay(times, fixed, model):
     require(type(times) is list and len(fixed) <= len(times) <= MAX_TIMES
             and all(exact_time(t) and fixed[0] <= t <= fixed[-1] for t in times)
             and all(a < b for a, b in zip(times, times[1:])) and set(fixed) <= set(times),
             "expected complete, sorted native replay times")
     extra = set(times) - set(fixed)
-    require(not extra or (roots and all(t * 4096 % 1 == 0 for t in extra)),
+    require(not extra or (model and all(t * 4096 % 1 == 0 for t in extra)),
             "unexpected extra native replay times")
 
 
-def run(blend, motion_profile, report, times=None):
+def run(blend, motion_profile, report, times=None, *, rigid_chains=False):
     require(bpy.app.background and not bpy.context.preferences.filepaths.use_scripts_auto_execute,
             "use background mode with autoexec disabled")
     require(blend.suffix.lower() == ".blend" and blend.is_file() and not blend.is_symlink(),
@@ -138,10 +190,12 @@ def run(blend, motion_profile, report, times=None):
     scene, rig, action = _open(blend, motion, contributors)
     channels = _channels(action, first, last)
     cuts, fixed, reason = schedule(motion, channels)
-    roots = None
+    model = None
     if reason is None:
         try:
-            roots = _roots(scene, rig, action, contributors, contacts, cuts)
+            _model_domain(scene, rig, action, contacts)
+            model = (_chains(rig, contributors, motion, cuts, channels) if rigid_chains
+                     else _roots(rig, contributors, cuts))
         except ValueError as exc:
             reason = str(exc)
 
@@ -161,19 +215,20 @@ def run(blend, motion_profile, report, times=None):
     adaptive = []
     if times is not None:
         requested, sources[times] = read_input(times)
-        _check_replay(requested, fixed, roots)
+        _check_replay(requested, fixed, model)
     else:
-        if roots is not None:
-            _, adaptive = sweep(motion, roots, cuts, sample_at)
+        if model is not None:
+            _, adaptive = sweep(motion, model, cuts, sample_at, rigid_chains=rigid_chains)
         requested = sorted(set(fixed).union(adaptive))
     frames = [sample_at(t) for t in requested]
     require(set(measured) == set(requested), "unexpected native probes")
-    receipt = dict(schema="ark.support-native.v1", blend_sha256=sources[blend],
+    schema = "ark.support-native-chains.v1" if rigid_chains else "ark.support-native.v1"
+    receipt = dict(schema=schema, blend_sha256=sources[blend],
                    motion_profile_sha256=sources[motion_profile], blender=bpy.app.version_string,
                    scene=scene.name, armature=rig.name, action=action.name if action else None,
                    fps=scene.render.fps, gravity_m_s2=list(scene.gravity), first=first, last=last,
-                   channels=channels, cuts=cuts, model_reason=reason, roots=roots,
-                   frames=frames, adaptive=adaptive)
+                   channels=channels, cuts=cuts, model_reason=reason, frames=frames, adaptive=adaptive)
+    receipt["chains" if rigid_chains else "roots"] = model
     data = encode(receipt)
     require(all(p.is_file() and not p.is_symlink() and digest(p) == sha for p, sha in sources.items()),
             "source changed during native support audit")
@@ -185,5 +240,7 @@ if __name__ == "__main__":
     for flag in ("--blend", "--motion-profile", "--report"):
         parser.add_argument(flag, type=Path, required=True)
     parser.add_argument("--times", type=Path)
+    parser.add_argument("--rigid-chains", action="store_true")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
-    run(**{key: path.absolute() for key, path in vars(args).items() if path is not None})
+    rigid_chains = vars(args).pop("rigid_chains")
+    run(rigid_chains=rigid_chains, **{k: p.absolute() for k, p in vars(args).items() if p is not None})

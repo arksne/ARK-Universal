@@ -1,5 +1,6 @@
 """Shared inputs, exact time schedules and portable replay for support-only audits."""
 from fractions import Fraction
+from functools import partial
 import json
 import math
 
@@ -146,8 +147,20 @@ _ESCAPE = str.maketrans({"\\": r"\\", '"': r'\"', "\t": r"\t", "\n": r"\n",
                          "\r": r"\r", "\a": r"\a", "\b": r"\b", "\f": r"\f"})
 
 
-def check_channels(motion, roots, cuts, channels):
+def _chains():
+    # Keep the original root-only path independent of the optional model.
+    if __package__:
+        from . import support_chains
+    else:
+        import support_chains
+    return support_chains
+
+
+def check_channels(motion, roots, cuts, channels, *, rigid_chains=False):
     """An inserted integer cut is not evidence of an actual synchronized key."""
+    if rigid_chains:
+        _chains().validate(roots, motion, cuts, channels)
+        return
     model = _roots(roots, motion, cuts)
     knots = {(path, axis): times for path, axis, times in channels}
     require(all(path.startswith('pose.bones["') and path.endswith(('"].location', '"].rotation_euler'))
@@ -170,26 +183,41 @@ def check_channels(motion, roots, cuts, channels):
                     "missing translation channel for changing centre")
 
 
-def sweep(motion, roots, cuts, sample_at):
+def _trajectory(raw, motion, cuts, rigid_chains):
+    """Both callers have already checked the action against the measured channels."""
+    if rigid_chains:
+        module = _chains()
+        return module.validate(raw, motion, cuts), module.predict
+    return _roots(raw, motion, cuts), predict
+
+
+def sweep(motion, roots, cuts, sample_at, *, rigid_chains=False):
     """Run the interval proof using a native sampler or the replayed poses."""
-    model = _roots(roots, motion, cuts)
+    model, prediction = _trajectory(roots, motion, cuts, rigid_chains)
     masses, contacts = motion["mass_segments"], motion["contacts"]
-    tracks = {name: dict(axis=r.axis, length_m=r.length, angles_rad=r.angles) for name, r in model.items()}
     names, times = [s["bone"] for s in masses], []
 
     def probe(t):
         times.append(t)
         progress = keyed_sweep.progress(cuts, t)
-        return predict(model, names, contacts, t, progress), sample_at(t)
+        return prediction(model, names, contacts, t, progress), sample_at(t)
 
-    result = support_sweep.assess(cuts, masses, contacts, motion["support_options"], tracks,
-                                  probe, standalone=True, **SWEEP_OPTIONS)
+    if rigid_chains:
+        def bind(profile):
+            return partial(_chains().errors, model, profile)
+
+        result = support_sweep._assess(cuts, masses, contacts, motion["support_options"], bind,
+                                       probe, standalone=True, **SWEEP_OPTIONS)
+    else:
+        tracks = {name: dict(axis=r.axis, length_m=r.length, angles_rad=r.angles) for name, r in model.items()}
+        result = support_sweep.assess(cuts, masses, contacts, motion["support_options"], tracks,
+                                      probe, standalone=True, **SWEEP_OPTIONS)
     require(result["probes"] == len(times) > 0 and result["reason"] not in ("invalid_input", "invalid_sample"),
             "cannot reconstruct support sweep")
     return result, sorted(times)
 
 
-def check_additional(motion, roots, cuts, rows, adaptive, result):
+def check_additional(motion, roots, cuts, rows, adaptive, result, *, rigid_chains=False):
     """Check mandatory midpoints not visited by the adaptive proof.
 
     A particularly easy span may be certified at its two ends. Native
@@ -197,7 +225,7 @@ def check_additional(motion, roots, cuts, rows, adaptive, result):
     """
     if result["status"] != "PASS":
         return
-    model = _roots(roots, motion, cuts)
+    model, prediction = _trajectory(roots, motion, cuts, rigid_chains)
     contacts = motion["contacts"]
     profile = support_sweep._Profile(cuts, motion["mass_segments"], contacts,
                                      motion["support_options"], standalone=True)
@@ -207,7 +235,7 @@ def check_additional(motion, roots, cuts, rows, adaptive, result):
         t = row["frame"]
         if t not in known:
             active = profile.active(t)
-            predicted = predict(model, profile.mass, contacts, t, keyed_sweep.progress(cuts, t))
+            predicted = prediction(model, profile.mass, contacts, t, keyed_sweep.progress(cuts, t))
             actual = profile.read(row, t, active)[2]
             ideal = profile.read(predicted, t, active)[2]
             largest = max(largest, max(support_sweep._dist2(a, b) for a, b in zip(actual, ideal)))

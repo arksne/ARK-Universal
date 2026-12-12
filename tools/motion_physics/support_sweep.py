@@ -1,6 +1,6 @@
-"""Sufficient support bounds for synchronized, rigid root tracks (Z up).
+"""Sufficient support bounds for synchronized motion (Z up).
 
-Each model point translates affinely and rotates uniformly on every cut.
+In the root model each point translates affinely and rotates uniformly per cut.
 Projecting onto any unit direction, the chord error is at most R*dtheta²/8.
 The COM uses the mass-weighted sum of these errors. The minimum inward
 distance to fixed hull planes is concave inside; marker distance to its
@@ -242,6 +242,29 @@ def assess(cuts, mass_segments, contacts, options, tracks, probe, *,
     violation. All proof arithmetic uses exact supplied binary values or
     enclosing bounds, including at user thresholds.
     """
+    def bind(profile):
+        masses, radii = _radii(profile, tracks, len(cuts))
+
+        def root_errors(i, active):
+            factors = {name: (Fraction(tr["angles_rad"][i+1])-Fraction(tr["angles_rad"][i]))**2/8
+                       for name, tr in tracks.items()}
+            com_error = sum((r*factors[name] for name, r in masses.items()), Fraction(0))
+            errors = [r*factors[profile.plants[k]["bone"]] for k in active for r in radii[k]]
+            return com_error, errors
+
+        return root_errors
+
+    return _assess(cuts, mass_segments, contacts, options, bind, probe,
+                   reserve_m=reserve_m, max_probes=max_probes, max_depth=max_depth, standalone=standalone)
+
+
+def _assess(cuts, mass_segments, contacts, options, bind, probe, *,
+            reserve_m, max_probes, max_depth, standalone):
+    """Common interval proof. Bind trusted model code, never reported error estimates.
+
+    Both internal models enclose the second derivative on each complete cut.
+    Its chord error scales by 1/4 under bisection, even for parented motion.
+    """
     attempts = intervals = 0
     max_error2 = Fraction(0)
     leaves, samples = [], {}
@@ -259,7 +282,7 @@ def assess(cuts, mass_segments, contacts, options, tracks, probe, *,
                 and type(max_probes) is int and 2 <= max_probes <= 1025
                 and type(max_depth) is int and 0 <= max_depth <= 12, "invalid support bounds")
         profile = _Profile(cuts, mass_segments, contacts, options, standalone=standalone)
-        masses, radii = _radii(profile, tracks, len(cuts))
+        error_bounds = bind(profile)
         reserve, intervals = Fraction(reserve_m), len(cuts)-1
     except (ValueError, TypeError, KeyError, ArithmeticError):
         return report("UNKNOWN", "invalid_input")
@@ -294,10 +317,12 @@ def assess(cuts, mass_segments, contacts, options, tracks, probe, *,
     queue = deque()
     for i, (a, b) in enumerate(zip(cuts, cuts[1:])):
         active = profile.active(a, b)
-        factors = {name: (Fraction(tr["angles_rad"][i+1])-Fraction(tr["angles_rad"][i]))**2/8
-                   for name, tr in tracks.items()}
-        com_error = sum((r*factors[name] for name, r in masses.items()), Fraction(0))
-        errors = [r*factors[profile.plants[k]["bone"]] for k in active for r in radii[k]]
+        com_error, errors = error_bounds(i, active)
+        # A truncated marker list must never silently omit the last sole.
+        require(type(com_error) is Fraction and com_error >= 0
+                and len(errors) == sum(len(profile.anchors[k]) for k in active)
+                and all(type(e) is Fraction and e >= 0 for e in errors),
+                "invalid support chord bounds")
         queue.append((a, b, active, com_error, errors, 0))
 
     # Breadth first to find native violations before exhausting a tight region.
