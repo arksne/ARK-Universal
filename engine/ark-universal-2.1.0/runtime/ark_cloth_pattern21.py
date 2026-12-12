@@ -5,6 +5,8 @@ from pathlib import Path
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 import numpy as np
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from ark_cloth_panels21 import assemble_panels
 P=Path(sys.argv[sys.argv.index('--')+1]).resolve();root=P.parent;j=json.loads(P.read_text(encoding='utf-8-sig'))
 def safe(n):
  p=(root/n).resolve()
@@ -13,15 +15,14 @@ def safe(n):
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 out=safe(j['output']);rep=safe(j['report'])
 if out.exists() or rep.exists():raise ValueError('new outputs')
+verts,faces,uv,pins,offset=assemble_panels(j['panels'])
 bpy.ops.wm.read_factory_settings(use_empty=True);S=bpy.context.scene;S.render.fps=24;S.frame_end=int(j.get('frames',32))
 if not 12<=S.frame_end<=100:raise ValueError('frame budget')
 # Explicit source mesh, not analytic collider.
 bpy.ops.wm.obj_import(filepath=str(safe(j['body'])),forward_axis='NEGATIVE_Y',up_axis='Z');body=bpy.context.selected_objects[0];body.name='Garment fitting body'
 bpy.context.view_layer.objects.active=body;bpy.ops.object.transform_apply(location=True,rotation=True,scale=True)
 body.modifiers.new('Body collision','COLLISION');body.collision.thickness_outer=.0015
-verts=[];faces=[];uv=[];pins=[];offset={};seams=[]
-for p in j['panels']:
- off=len(verts);offset[p['id']]=(off,len(p['pattern']));verts.extend(p['initial']);uv.extend(p['pattern']);faces.extend(tuple(off+i for i in f) for f in p['faces']);pins.extend(off+i for i in p.get('pins',[]))
+seams=[]
 for q in j['seams']:
  a,n=offset[q['a']];b,m=offset[q['b']]
  for i,k in q['pairs']:
