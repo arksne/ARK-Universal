@@ -39,3 +39,6 @@ jobs:
       - name: Check skinned GLB comparison and runner contracts (no Blender)
         shell: pwsh
         run: python -B -m unittest discover -s tools/blender_handoff -p "test_*.py" -v
+      - name: Check motion support and swept self-collision (no Blender)
+        shell: pwsh
+        run: python -B -m unittest discover -s tools/motion_physics -p "test_*.py" -v
