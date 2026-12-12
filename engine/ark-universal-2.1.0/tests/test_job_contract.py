@@ -33,6 +33,15 @@ class Contracts(unittest.TestCase):
   self.launcher('validate',path,2)
   self.assertEqual(report.read_bytes(),saved)
  @unittest.skipUnless(sys.platform=='win32','Windows PowerShell 7 launcher')
+ def test_launcher_validate_and_run_literal_job(self):
+  path=self.root/'my job [1].json'
+  (self.root/'my job 1.json').write_text(json.dumps(self.job('nonexistent')))
+  path.write_bytes((ROOT.parents[1]/'examples/fabrik.json').read_bytes())
+  self.assertEqual(self.launcher('validate',path,0)['operation'],'fabrik')
+  self.assertFalse((self.root/'result.json').exists())
+  self.assertIs(self.launcher('job',path,0)['pass'],True)
+  self.assertIs(json.loads((self.root/'result.json').read_bytes())['pass'],True)
+ @unittest.skipUnless(sys.platform=='win32','Windows PowerShell 7 launcher')
  def test_launcher_validate_worker_manifest_without_execution(self):
   path=self.root/'job [1].json';manifest=self.root/'worker.json'
   path.write_text(json.dumps(self.job('blender_worker',{'worker':'compute_probe','job':manifest.name})))
