@@ -35,6 +35,8 @@ With Blender installed, [check an animated skinned GLB](tools/blender_handoff/RE
 
 [Check the deformed surface in Blender](tools/motion_physics/SURFACE.md) when a twist leaves the bones in place but a sleeve clips through the chest. Inspect the intersecting faces at selected subframes, including two separate regions of one mesh.
 
+[Repair one animation key in a copy](tools/motion_physics/REPAIR.md). Test explicit alternatives against the sleeve, body balance and planted feet. Only the smallest passing edit is saved; if none pass, you get a report without a new scene.
+
 ## Layout
 ```text
 engine/             Versioned runtime modules, tests, contracts
