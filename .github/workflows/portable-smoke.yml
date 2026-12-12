@@ -36,3 +36,6 @@ jobs:
       - name: Check analytic benchmark controls (no Blender trials)
         shell: pwsh
         run: python -B -m unittest discover -s docs/benchmarks/evaluator -p "test_*.py" -v
+      - name: Check skinned GLB comparison and runner contracts (no Blender)
+        shell: pwsh
+        run: python -B -m unittest discover -s tools/blender_handoff -p "test_*.py" -v
