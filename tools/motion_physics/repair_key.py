@@ -12,11 +12,12 @@ import sys
 import tempfile
 
 if __package__:
-    from . import keyed_sweep, repair_policy as policy, repair_sweep, run, run_surface
+    from . import keyed_sweep, repair_policy as policy, repair_support, repair_sweep, run, run_surface
     from .blender_surface import digest
 else:
     import keyed_sweep
     import repair_policy as policy
+    import repair_support
     import repair_sweep
     import run
     import run_surface
@@ -206,6 +207,17 @@ def check_rigid(exe, blend, controls, receipt, hashes, measurement, spec, cuts=N
     return result
 
 
+def check_support(exe, blend, controls, receipt, hashes, measurement, spec, ordinate,
+                  motion, cuts, keyed, rigid=None):
+    """Fresh load; use the integer clip as an independent source of contact anchors."""
+    blender(exe, "blender_support_sweep.py", "--blend", blend, *controls, "--report", receipt)
+    result, _ = run.read_input(receipt)
+    require(digest(blend) == hashes["blend_sha256"], "scene changed during support sweep")
+    repair_support.check_receipt(result, hashes, motion, cuts, measurement.clip["frames"],
+                                 keyed["keyed_support"], measurement.source["blender"], spec, ordinate, rigid)
+    return result
+
+
 def discover_keys(args, blend, receipt, hashes, motion, skin):
     """Read knots and measured support from the exact saved action before gating."""
     blender(args.blender, "blender_keyed.py", "--blend", blend, "--spec", args.spec,
@@ -274,8 +286,15 @@ def search(args, root):
     original = digest(args.blend)
     requested = args.surface_profile, skin_hash
     context = cuts = None
-    guarded = args.require_rigid_sweep or args.require_keyed_sweep
-    if args.require_keyed_sweep:
+    support_mode = args.require_support_sweep
+    keyed_mode = args.require_keyed_sweep or support_mode
+    guarded = args.require_rigid_sweep or keyed_mode
+    if keyed_mode:
+        schema, scope = ("ark.motion-repair.support.v1", repair_support.SUPPORT_SCOPE) if support_mode else (
+            "ark.motion-repair.keyed.v1", repair_sweep.KEYED_SCOPE)
+        required = {"keyed_sweep_required": True}
+        if support_mode:
+            required["support_sweep_required"] = True
         user_hashes = dict(blend_sha256=original, motion_profile_sha256=motion_hash,
                            surface_profile_sha256=skin_hash, spec_sha256=spec_hash)
         schedule, effective, reason, keyed = discover_keys(
@@ -287,10 +306,10 @@ def search(args, root):
                                    (args.motion_profile, motion_hash), requested):
                 require(not path.is_symlink() and digest(path) == expected, "input changed during discovery")
             return {
-                "schema": "ark.motion-repair.keyed.v1", "scope": SCOPE + " " + repair_sweep.KEYED_SCOPE,
+                "schema": schema, "scope": SCOPE + " " + scope,
                 **user_hashes, "spec": spec, "baseline": None, "candidates": [],
                 "status": "UNKNOWN", "reason": reason, "selected_index": None, "output_sha256": None,
-                "rechecked": False, "coverage": {"keyed_sweep_required": True, "keyed_schedule": schedule,
+                "rechecked": False, "coverage": {**required, "keyed_schedule": schedule,
                                                 "keyed_profile": None, "keyed_profile_sha256": None},
             }, None
         # Retain all requested times; both the native pose locks and the
@@ -330,16 +349,25 @@ def search(args, root):
         report.update(schema="ark.motion-repair.rigid.v1", scope=SCOPE + " " + repair_sweep.RIGID_SCOPE)
         report["coverage"]["rigid_sweep_required"] = True
     baseline_support = "PASS"
+    baseline_reason = "baseline_keyed_support"
     if context:
-        report.update(schema="ark.motion-repair.keyed.v1", scope=SCOPE + " " + repair_sweep.KEYED_SCOPE,
-                      surface_profile_sha256=requested[1])
-        report["coverage"].update(keyed_sweep_required=True, keyed_schedule=schedule,
+        report.update(schema=schema, scope=SCOPE + " " + scope, surface_profile_sha256=requested[1])
+        report["coverage"].update(**required, keyed_schedule=schedule,
                                   keyed_profile=skin, keyed_profile_sha256=skin_hash)
         report["baseline"].update(bind_keys(schedule, base, before, keyed))
         baseline_support = keyed["keyed_support"]["status"]
+    if support_mode:
+        source_bound = None
+        if baseline_support == "PASS":
+            source_bound = check_support(args.blender, args.blend, controls, root / "support-source.json",
+                                         dict(hashes, spec_sha256=spec_hash), base, spec, before["original_value"],
+                                         motion, cuts, keyed)
+            baseline_support, baseline_reason = source_bound["status"], "baseline_support_sweep"
+        report["baseline"]["support_sweep"] = source_bound
+    winning_support = None
     winner = winning_measurement = winning_extra = winning_sweep = winning_keyed = winning_edit = None
     if baseline_support != "PASS":
-        report.update(status=baseline_support, reason="baseline_keyed_support")
+        report.update(status=baseline_support, reason=baseline_reason)
     elif not eligible:
         report.update(status="NOT_APPLICABLE", reason="baseline_requires_clear_proxy_and_known_surface_crossing")
     else:
@@ -381,10 +409,21 @@ def search(args, root):
                     if sweep["status"] == "UNKNOWN" and winner is None:
                         report.update(status="UNKNOWN", reason="rigid_sweep_inconclusive")
                 trial["rigid_sweep"] = sweep  # null: an earlier gate already failed
+            support = None
+            if support_mode:
+                if passed:
+                    support = check_support(args.blender, candidate, controls, root / f"support-{idx}.json",
+                                            dict(bound, spec_sha256=spec_hash), current, spec, choice["value"],
+                                            motion, cuts, evidence, sweep)
+                    passed = support["status"] == "PASS"
+                    if support["status"] == "UNKNOWN" and winner is None:
+                        report.update(status="UNKNOWN", reason="support_sweep_inconclusive")
+                trial["support_sweep"] = support
             report["candidates"].append(dict(trial, passed=passed))
             if passed and winner is None:  # sorted by raw stored difference, then original index
                 winner, winning_measurement, winning_extra, winning_sweep = candidate, current, extra, sweep
                 winning_keyed, winning_edit = evidence, edit
+                winning_support = support
                 report.update(status="PASS", reason="minimum_passing_change",
                               selected_index=idx, output_sha256=candidate_hash)
             else:
@@ -410,6 +449,12 @@ def search(args, root):
                                     verified, tested, cuts)
             require(rechecked["status"] == "PASS" and encode(rechecked) == encode(winning_sweep),
                     "rigid sweep changed on independent replay")
+        if support_mode:
+            replay = check_support(args.blender, winner, controls, root / "support-replay.json",
+                                   dict(hashes, blend_sha256=report["output_sha256"], spec_sha256=spec_hash),
+                                   verified, spec, winning_edit["value"], motion, cuts, fresh, rechecked)
+            require(replay["status"] == "PASS" and encode(replay) == encode(winning_support),
+                    "support sweep changed on independent replay")
         report["rechecked"] = True
     for path, expected in ((args.spec, spec_hash), (args.blend, original),
                            (args.motion_profile, motion_hash), (args.surface_profile, skin_hash), requested):
@@ -427,6 +472,8 @@ def main(argv=None):
                       help="require a between-probe bound for two rigid skin regions on integer keys")
     mode.add_argument("--require-keyed-sweep", action="store_true",
                       help="also check actual motion keys, adjacent midpoints and supported dyadic paths")
+    mode.add_argument("--require-support-sweep", action="store_true",
+                      help="require keyed sweep plus between-probe bounds on static COM and planted markers")
     args = parser.parse_args(argv)
     try:
         require(args.blend.suffix.lower() == ".blend" and args.blend.is_file() and not args.blend.is_symlink(),
@@ -446,17 +493,23 @@ def main(argv=None):
     summary = {k: report[k] for k in ("status", "reason", "selected_index", "output_sha256", "scope")}
     summary["baseline_crossings"] = None if report["baseline"] is None else sum(
         s["surface"]["status"] == "FAIL" for s in report["baseline"]["surface"]["samples"])
-    if args.require_keyed_sweep:
+    keyed_mode = args.require_keyed_sweep or args.require_support_sweep
+    if args.require_support_sweep:
+        summary["support_sweep_required"] = True
+    if keyed_mode:
         summary["keyed_sweep_required"] = True
     if args.require_rigid_sweep:
         summary["rigid_sweep_required"] = True
     if report["selected_index"] is not None:
         selected = next(c for c in report["candidates"] if c["index"] == report["selected_index"])
         summary.update(value=selected["value"], min_margin_m=selected["proxy"]["support"]["min_margin_m"])
-        if args.require_keyed_sweep:
+        if keyed_mode:
             summary["keyed_support_min_margin_m"] = selected["keyed_support"]["min_margin_m"]
-        if args.require_rigid_sweep or args.require_keyed_sweep:
+        if args.require_rigid_sweep or keyed_mode:
             summary["rigid_min_margin_m"] = selected["rigid_sweep"]["min_margin_m"]
+        if args.require_support_sweep:
+            summary["support_min_margin_bound_m"] = selected["support_sweep"]["min_margin_m"]
+            summary["support_max_drift_bound_m"] = selected["support_sweep"]["max_drift_m"]
     print(json.dumps({**summary, "report_sha256": hashlib.sha256(data).hexdigest()}))
     return 0 if report["status"] == "PASS" else 1
 

@@ -21,6 +21,8 @@ For two rigidly weighted regions, add [`--require-rigid-sweep`](RIGID_SWEEP.md) 
 
 For brief motion on fractional keys, use [`--require-keyed-sweep`](KEYED_SWEEP.md) instead. It measures the source and candidates at actual keys and adjacent midpoints, checks support there, and requires a piecewise rigid bound.
 
+For [balance and marker drift between probes](SUPPORT_SWEEP.md), choose `--require-support-sweep`. This includes the keyed checks and requires bounds on the static support model for the original and any accepted edit. It does not infer contacts or dynamic forces.
+
 ## How an agent should use the report
 
 1. Profile the moving segments and loads; measure their actual world positions. Mark which feet are planted, when each interval starts and ends, and what must not move. Choose capsule radii that cover the relevant body parts. Treat anything not profiled as untested.

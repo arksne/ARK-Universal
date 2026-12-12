@@ -8,8 +8,10 @@ a measured pose even if the rig cannot support a mathematical bound.
 
 It is an alternative to [`--require-rigid-sweep`](RIGID_SWEEP.md), not a
 flag to combine with it. The default sampled mode and the integer-key
-guard are unchanged. Only the new mode can approve the synchronized
-fractional example below. The editable key itself is still at an integer.
+guard are unchanged. The editable key itself is still at an integer.
+For a bound on weight transfer and foot drift between these probes,
+choose [`--require-support-sweep`](SUPPORT_SWEEP.md) instead. It includes
+the keyed checks and requires additional constraints on the profiled roots.
 
 ## Reproduce it
 

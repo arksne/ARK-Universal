@@ -41,6 +41,8 @@ With Blender installed, [check an animated skinned GLB](tools/blender_handoff/RE
 
 [Catch a fast twist or weight shift](tools/motion_physics/KEYED_SWEEP.md) with `--require-keyed-sweep`. Check the original and each correction at actual action keys and nearby midpoints. Only a supported, synchronized rigid path can pass, even if all the sampled poses look clear.
 
+[Check balance and foot drift between samples](tools/motion_physics/SUPPORT_SWEEP.md) with `--require-support-sweep`. A loaded arm can clear the torso but move too far between keys. For supported rigid tracks, require a bound on the projected center of mass and on each planted marker before saving a correction.
+
 ## Layout
 ```text
 engine/             Versioned runtime modules, tests, contracts
