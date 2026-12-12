@@ -91,10 +91,17 @@ def fit_ellipsoid_views(root,views,initial_axes,bounds,mesh_output,max_evaluatio
  with p.open('xb') as f:f.write(m.export(file_type='ply'))
  return {'pass':all(r['pass'] for r in reports),'before_mean_iou':1-initial,'after_mean_iou':1-cost(best),'axes_m':best.tolist(),'evaluations':int(res.nfev),'mesh':{'file':mesh_output,'sha256':digest(p)},'views':reports,'scope':'calibrated ellipsoid parameter search; not arbitrary semantic repair'}
 
+def _render_foreground(rgba,threshold=127):
+ """Compare alpha in 8-bit bins, preserving the caller's strict cutoff."""
+ alpha=rgba[:,:,3]
+ if alpha.dtype==np.uint16:alpha=alpha>>8
+ elif alpha.dtype!=np.uint8:raise ValueError('render requires unsigned 8- or 16-bit channels')
+ return alpha>threshold
+
 def render_mask(root,source,mask_output,alpha_threshold=127):
  p=safe(root,source);a=cv2.imdecode(np.fromfile(p,dtype=np.uint8),cv2.IMREAD_UNCHANGED)
  if a is None or a.ndim!=3 or a.shape[2]!=4 or a.shape[0]*a.shape[1]>8_000_000 or not 1<=alpha_threshold<=254:raise ValueError('RGBA render required')
- m=a[:,:,3]>alpha_threshold
+ m=_render_foreground(a,alpha_threshold)
  return {'pass':bool(m.any() and not m.all()),'source_sha256':digest(p),'mask':write_png(root,mask_output,m.astype(np.uint8)*255),'coverage':float(m.mean())}
 
 def render_fidelity(root,asset,render_manifest,views,required,holdout,min_iou=.94,max_edge_px=4):
@@ -116,6 +123,6 @@ def render_fidelity(root,asset,render_manifest,views,required,holdout,min_iou=.9
   a=cv2.imdecode(np.fromfile(p,dtype=np.uint8),cv2.IMREAD_UNCHANGED)
   b=image(root,v['reference'],True)>127
   if a is None or a.ndim!=3 or a.shape[2]!=4 or a.shape[:2]!=b.shape:raise ValueError('aligned RGBA reference required')
-  r=metric(b,a[:,:,3]>127);r.update(id=v['id'],holdout=v['id'] in holdout,render_sha256=rec['sha256'],reference_sha256=digest(safe(root,v['reference'])))
+  r=metric(b,_render_foreground(a));r.update(id=v['id'],holdout=v['id'] in holdout,render_sha256=rec['sha256'],reference_sha256=digest(safe(root,v['reference'])))
   r['pass']=r['iou']>=v.get('min_iou',min_iou) and r['edge_p95_px']<=v.get('max_edge_px',max_edge_px);rows.append(r)
  return {'pass':all(r['pass'] for r in rows),'source_sha256':h,'views':rows,'scope':'exact render hash and aligned masks; caller-declared holdout, not automated camera or provenance verification'}
