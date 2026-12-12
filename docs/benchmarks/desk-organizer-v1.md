@@ -132,3 +132,24 @@ inputs, exit 1 prints `INVALID NOT_RUN`. Stop on failure.
 A match applies only to the bytes read, not their provenance, secrecy or later
 contents. It does not prove isolation, budget enforcement or camera calibration,
 run a trial or establish an ARK advantage. Keep this check operator-only.
+
+## Operator rehearsal: per-attempt budget
+
+Run `python -B -m unittest discover -s docs/benchmarks/evaluator -p "test_trial_budget.py"`
+from the repository root. [TrialBudget](evaluator/trial_budget.py) only processes
+synthetic counts and monotonic timestamps. Its clock starts at prompt delivery;
+tool time does not reset it. At or after 1,200,000 ms, no new turn or submission
+is eligible. A late receipt still costs tokens.
+
+Reserve the full counted input (including any prior transcript) plus the maximum
+output **before** each turn. Settle each turn once against matching usage, charging
+actual input plus actual output. Cached input and metered reasoning are already
+included in those totals. In the 100-token fixture, a first turn costing 25 + 15
+leaves 60. The next request can reserve 45 + 15, but not 46 + 15. A timely final
+submission can use the last token; an unfinished attempt cannot start another turn
+at the limit.
+
+This is a local test of accounting decisions, not a live timer, tokenizer, provider
+adapter or source validator. It never dispatches requests or changes the trial
+schedule. The comparison remains **NOT_RUN**: exact model metering, cancellation,
+isolation and private camera calibration still require independent evidence.
