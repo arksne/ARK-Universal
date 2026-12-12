@@ -339,6 +339,25 @@ class RouteFixtures(unittest.TestCase):
     for item in (full,row):
      self.assertEqual((item['warm_pixels_reference'],item['warm_pixels_candidate']),counts)
      self.assertEqual((item['warm_area_loss'],item['warm_iou']),(loss,iou))
+ def test_compare_rgb_inclusive_warm_loss_limit(self):
+  # A one-level green change crosses the mask cutoff without failing RGB quality.
+  for count in (40,41,39,38,37):
+   pixels=np.full((8,8,3),[0,65,220],np.uint8)
+   pixels.reshape(-1,3)[:count,1]=66
+   self.assertTrue(cv2.imwrite(str(self.root/f'{count}.png'),pixels))
+  region=dict(id='effect',rect=[0,0,8,8],fire=True)
+  args=dict(reference='40.png',regions=[region])
+  for count,loss,passed in [(41,0.,True),(39,.025,True),(38,.05,True),(37,.075,False)]:
+   with self.subTest(count=count):
+    result=self.run_op('compare_rgb',{**args,'candidate':f'{count}.png'},passed)
+    full,row=result['regions']
+    self.assertIs(full['pass'],True)
+    self.assertIs(row['pass'],passed)
+    self.assertEqual((row['warm_pixels_reference'],row['warm_pixels_candidate']),(40,count))
+    self.assertGreaterEqual(row['warm_iou'],.9)
+    self.assertEqual(row['warm_area_loss'],loss)
+  tighter={**args,'candidate':'38.png','max_fire_loss':math.nextafter(.05,0.)}
+  self.assertEqual(self.run_op('compare_rgb',tighter,False)['regions'][1]['warm_area_loss'],.05)
  def test_fx_quality_gate_reports_missing_required_warmth(self):
   asset=self.root/'asset.bin';asset.write_bytes(b'synthetic FX fixture')
   sha=lambda path:hashlib.sha256(path.read_bytes()).hexdigest()
