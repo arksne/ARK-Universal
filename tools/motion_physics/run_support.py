@@ -1,0 +1,173 @@
+"""Read-only support and plant audit for one trusted, saved Blender take."""
+import argparse
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+if __package__:
+    from . import support_audit, support_timeline
+    from .blender_motion import digest
+    from .repair_key import blender, publish
+    from .run import read_input
+    from .run_surface import require
+else:
+    import support_audit
+    import support_timeline
+    from blender_motion import digest
+    from repair_key import blender, publish
+    from run import read_input
+    from run_surface import require
+
+
+SCOPE = ("Static COM over fixed declared contact anchors and 3D marker drift under a synchronized "
+         "rigid-root model. Native poses measured only at the listed times. No dynamics, contact "
+         "detection, collision, lock, continuous native playback or artistic approval.")
+FIELDS = {"schema", "blend_sha256", "motion_profile_sha256", "blender", "scene", "armature",
+          "action", "fps", "gravity_m_s2", "first", "last", "channels", "cuts", "model_reason",
+          "roots", "frames", "adaptive"}
+
+
+encode = support_audit.encode
+
+
+def _text(v):
+    return type(v) is str and v.strip() and "\0" not in v
+
+
+def _verify(receipt, motion, hashes):
+    """Reconstruct the probe order from the action, not from any asserted verdict."""
+    r = receipt
+    require(type(r) is dict and r.keys() == FIELDS and r["schema"] == "ark.support-native.v1"
+            and all(r[k] == v for k, v in hashes.items())
+            and type(r["first"]) is type(r["last"]) is int
+            and all(r[k] == motion[k] for k in ("armature", "first", "last"))
+            and _text(r["blender"]) and _text(r["scene"]) and (r["action"] is None or _text(r["action"]))
+            and type(r["fps"]) is int and 1 <= r["fps"] <= 1000, "unexpected support receipt or input")
+    gravity = r["gravity_m_s2"]
+    require(type(gravity) is list and len(gravity) == 3 and gravity[:2] == [0, 0] and gravity[2] < 0
+            and all(type(x) in (int, float) and math.isfinite(x) for x in gravity),
+            "expected vertical gravity")
+    cuts, fixed, timing = support_audit.schedule(motion, r["channels"])
+    require(encode(cuts) == encode(r["cuts"]) and (r["action"] or not r["channels"]),
+            "native key schedule changed")
+    reason, roots = r["model_reason"], r["roots"]
+    require((timing is None or reason == timing) and
+            ((_text(reason) and roots is None)
+             or (reason is None and r["blender"] == "4.3.2" and r["action"] and roots)),
+            "unsupported model, time domain or worker")
+    if roots is not None:
+        support_audit.check_channels(motion, roots, cuts, r["channels"])
+    rows, adaptive = r["frames"], r["adaptive"]
+    require(type(rows) is list and 2 <= len(rows) <= support_audit.MAX_TIMES
+            and type(adaptive) is list and len(adaptive) <= 1025, "invalid observation count")
+    times = [row["frame"] for row in rows]
+    require(all(support_audit.exact_time(t) for t in times+adaptive)
+            and times == sorted(set(fixed).union(adaptive)), "missing or unexpected support sample")
+    return times, fixed
+
+
+def _evaluate(r, motion):
+    """Use only the measured raw rows, corroborated by a fresh background load."""
+    rows, cuts, adaptive, roots = (r[k] for k in ("frames", "cuts", "adaptive", "roots"))
+    timeline = support_timeline.summarize(motion, rows, cuts, adaptive, r["fps"])
+    proof, probes = None, []
+    if roots is not None:
+        by_time = {row["frame"]: row for row in rows}
+        proof, probes = support_audit.sweep(motion, roots, cuts, by_time.__getitem__)
+        support_audit.check_additional(motion, roots, cuts, rows, probes, proof)
+    require(probes == adaptive, "adaptive support probes did not replay")
+    witness = timeline["witness"]
+    if witness is not None:
+        require(not proof or proof["status"] != "PASS", "support bound contradicts the native witness")
+        status, reason = "FAIL", "native_support_violation"
+    elif proof is None:
+        status, reason = "UNKNOWN", r["model_reason"]
+    else:
+        status, reason = proof["status"], proof["reason"]
+        require(status == "UNKNOWN" or (status == "PASS" and timeline["status"] == "CLEAR_AT_SAMPLES"),
+                "support proof disagrees with the native timeline")
+    return dict(status=status, reason=reason, timeline=timeline, sweep=proof, witness=witness)
+
+
+def audit(exe, blend, profile):
+    motion, profile_hash = read_input(profile)
+    support_audit.validate_motion(motion)
+    require(blend.suffix.lower() == ".blend" and blend.is_file() and not blend.is_symlink(),
+            "expected a regular trusted .blend")
+    sources = {blend: digest(blend), profile: profile_hash}
+    hashes = dict(blend_sha256=sources[blend], motion_profile_sha256=profile_hash)
+
+    def unchanged():
+        require(all(p.is_file() and not p.is_symlink() and digest(p) == sha for p, sha in sources.items()),
+                "input changed during support audit")
+
+    def load(path, *extra):
+        blender(exe, "blender_support_audit.py", "--blend", blend, "--motion-profile", profile,
+                "--report", path, *extra)
+        unchanged()
+        return read_input(path)
+
+    with tempfile.TemporaryDirectory(prefix="ark-support-") as tmp:
+        root = Path(tmp)
+        first, first_hash = load(root / "native.json")
+        times, fixed = _verify(first, motion, hashes)
+        request = root / "times.json"
+        request.write_bytes(encode(times))
+        # No model, verdict, anchors or pose from the first process is
+        # provided to the second. Even unexpected violations must replay.
+        again, replay_hash = load(root / "replay.json", "--times", request)
+        require(encode(again) == encode(dict(first, adaptive=[])), "native support observations changed on replay")
+        result = _evaluate(dict(again, adaptive=first["adaptive"]), motion)
+    unchanged()
+    fields = {k: v for k, v in first.items() if k not in ("schema", "frames")}
+    coverage = dict(fixed_times=fixed, observation_count=len(times),
+                    sweep_options=support_audit.SWEEP_OPTIONS.copy(),
+                    collision="NOT_TESTED", locks="NOT_TESTED", edits="NOT_APPLICABLE")
+    return dict(schema="ark.support-audit.v1", scope=SCOPE, **fields, **result, rechecked=True,
+                native_sha256=first_hash, replay_sha256=replay_hash, coverage=coverage,
+                observations=again["frames"], mass_segments=motion["mass_segments"],
+                contacts=motion["contacts"], support_options=motion["support_options"])
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for flag, help_text in (("--blend", "trusted, self-contained saved .blend"),
+                            ("--motion-profile", "ark.motion-physics-blender.v1 JSON"),
+                            ("--report", "new .json file in an existing directory")):
+        parser.add_argument(flag, type=lambda name: Path(name).absolute(), required=True, help=help_text)
+    parser.add_argument("--blender", default=os.environ.get("ARK_BLENDER_EXE") or "blender")
+    args = parser.parse_args(argv)
+    try:
+        path = args.report
+        require(path.suffix.lower() == ".json" and path.parent.is_dir()
+                and not path.exists() and not path.is_symlink(), "expected a new .json in an existing directory")
+        result = audit(args.blender, args.blend, args.motion_profile)
+        data = encode(result)
+        require(all(p.is_file() and not p.is_symlink() and digest(p) == result[k]
+                    for p, k in ((args.blend, "blend_sha256"), (args.motion_profile, "motion_profile_sha256"))),
+                "input changed before report publication")
+        publish(path, None, data, None, None)
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, ArithmeticError,
+            RecursionError, subprocess.SubprocessError) as exc:
+        print(f"motion support: {exc}", file=sys.stderr)
+        return 2
+    w, proof = result["witness"], result["sweep"]
+    summary = dict(status=result["status"], reason=result["reason"], scope=SCOPE,
+                   observations=result["coverage"]["observation_count"], gaps=len(result["timeline"]["gaps"]),
+                   witness_frame=w["frame"] if w else None, witness_issues=w["issues"] if w else [],
+                   observed_min_margin_m=result["timeline"]["min_margin_m"],
+                   observed_max_drift_m=result["timeline"]["max_drift_m"],
+                   lower_margin_m=proof["min_margin_m"] if proof else None,
+                   upper_drift_m=proof["max_drift_m"] if proof else None,
+                   report_sha256=hashlib.sha256(data).hexdigest())
+    print(json.dumps(summary, allow_nan=False))
+    return 0 if result["status"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

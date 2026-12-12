@@ -1,7 +1,6 @@
 """Guard a saved key repair under a narrow, synchronized rigid-motion model."""
 import argparse
 from dataclasses import dataclass
-from fractions import Fraction
 import math
 from pathlib import Path
 import sys
@@ -17,6 +16,7 @@ from blender_repair import _curves, _new, _scene
 from repair_key import encode, publish, require
 from repair_policy import LIMIT, validate_profiles, validate_spec
 from repair_sweep import KEYED_SCOPE, RIGID_SCOPE
+from rigid_motion import _rotation, _transform
 from rigid_sweep import assess
 from run import read_input
 
@@ -76,29 +76,6 @@ def _tracks(rig, pose, cuts, keyed):
             and all(abs(a) <= 2*LIMIT["rotation_euler"] for a in angles),
             "expected one rotation axis, bounded angle and translation")
     return axis or 0, angles, location
-
-
-def _transform(rows, vector):
-    return tuple(sum(x*y for x, y in zip(row, vector)) for row in rows)
-
-
-def _rotation(a, b, u):
-    # Exact dyadic phase. Evaluate both Taylor polynomials through degree
-    # 40 (sine has zero coefficient there), without a platform libm accuracy
-    # assumption. |phase| < 6.3: each remainder <= 6.3**41 / 41! < 2e-17.
-    phase = Fraction(a) + Fraction(u) * (Fraction(b) - Fraction(a))
-    if not phase:
-        return 1., 0.
-    c, s = Fraction(1), phase
-    cosine, sine = c, s
-    square = -phase * phase
-    for n in range(2, 41, 2):
-        c *= square / (n * (n-1))
-        cosine += c
-        if n < 40:
-            s *= square / (n * (n+1))
-            sine += s
-    return float(cosine), float(sine)
 
 
 @dataclass

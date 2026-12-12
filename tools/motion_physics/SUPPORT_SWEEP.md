@@ -7,6 +7,8 @@ the **declared static support model**. This mode includes all
 [keyed checks](KEYED_SWEEP.md). Choose one mode; do not combine flags.
 The sampled, rigid-only and keyed modes are unchanged.
 
+If you only need to inspect the take, [run the support audit](SUPPORT_AUDIT.md) instead. It needs no mesh, editable key or collision and saves no scene. This page describes the additional gate during repair.
+
 ## Try it on an original Blender control
 
 Use Python 3.12 and Blender **4.3.2**, a trusted executable, a self-contained
