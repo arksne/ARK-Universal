@@ -54,7 +54,14 @@ def sew_patterns(root,panels,seams,colliders,output,steps=48,iterations=14,dt=1/
   off=len(V);offset[p['id']]=(off,len(a));V.extend(x);UV.extend(a);F.extend(faces+off)
   E=set(tuple(sorted([int(f[i]),int(f[(i+1)%3])])) for f in faces for i in range(3))
   for i,j in E:edges.append((off+i,off+j));rest.append(np.linalg.norm(a[i]-a[j]))
-  pins.extend(off+int(i) for i in p.get('pins',[]))
+  # Check each original local index before shifting it into the combined mesh.
+  local=p.get('pins',())
+  if isinstance(local,(str,bytes,dict)):raise ValueError('panel pins')
+  try:local=iter(local)
+  except TypeError:raise ValueError('panel pins') from None
+  for i in local:
+   if isinstance(i,(bool,np.timedelta64)) or not isinstance(i,(int,np.integer)) or not 0<=i<len(a):raise ValueError('panel pin index')
+   pins.append(off+int(i))
  if len(V)>2500 or len(set(pins))!=len(pins) or min(rest)<=1e-7 or any(i<0 or i>=len(V) for i in pins):raise ValueError('pattern budget')
  x=np.asarray(V,float);orig=x.copy();vel=np.zeros_like(x);inv=np.ones(len(x));inv[pins]=0
  pairs=[]
