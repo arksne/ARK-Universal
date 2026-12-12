@@ -33,6 +33,8 @@ With Blender installed, [check an animated skinned GLB](tools/blender_handoff/RE
 
 [Check weight transfer and body clearance](tools/motion_physics/README.md) from measured bone tracks. The Python CLI flags a sliding foot, an off-balance pose or an arm crossing the torso between frames. It compares an edited take against locked samples without editing your rig.
 
+[Check the deformed surface in Blender](tools/motion_physics/SURFACE.md) when a twist leaves the bones in place but a sleeve clips through the chest. Inspect the intersecting faces at selected subframes, including two separate regions of one mesh.
+
 ## Layout
 ```text
 engine/             Versioned runtime modules, tests, contracts
