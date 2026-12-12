@@ -29,6 +29,8 @@ npm --prefix mcp test
 ```
 Use the stdio MCP transport by default. It is a privileged local tool, not a public service. See the installation guide for optional packages, Blender executable and upstream skills.
 
+With Blender installed, [check an animated skinned GLB](tools/blender_handoff/README.md) by exporting a selected rig and measuring its motion in a fresh import. The standalone demo needs no MCP server.
+
 ## Layout
 ```text
 engine/             Versioned runtime modules, tests, contracts
