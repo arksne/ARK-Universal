@@ -1,4 +1,4 @@
-param([ValidateSet('capabilities','smoke','mcp','job','test')][string]$Command='capabilities',[string]$Job)
+param([ValidateSet('capabilities','smoke','mcp','job','validate','test')][string]$Command='capabilities',[string]$Job)
 $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
 $env:ARK_HOME=$root
@@ -15,7 +15,12 @@ switch($Command){
   if($LASTEXITCODE){throw 'Smoke failed'};if(!(Get-Content "$d\result.json" -Raw|ConvertFrom-Json).pass){throw 'Gate failed'}
   Write-Host "PASS: $d\result.json"
  }
- 'job' {if(!$Job){throw 'Provide -Job'};& $py -B $runtime (Resolve-Path $Job).Path}
+ { $_ -in 'job','validate' } {
+  if(!$Job){throw 'Provide -Job'}
+  $jobPath=(Resolve-Path -LiteralPath $Job).Path
+  if($Command -eq 'validate'){& $py -B $runtime $jobPath --validate}
+  else {& $py -B $runtime $jobPath}
+ }
  'mcp' {& node "$root\mcp\src\index.js" --transport stdio}
  'test' {
   foreach($pattern in @('test_ark30_hardening.py','test_release_audit.py','test_job_contract.py','test_broad_audit.py','test_route_fixtures.py','test_concurrent_pipeline.py')){
