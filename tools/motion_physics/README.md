@@ -14,7 +14,7 @@ python -B tools/motion_physics/run.py --input tools/motion_physics/examples/corr
 - **Before:** the two capsules are separate at all four integer frames. At frame 2.5 their axes are 2 cm apart. The two radii total 16 cm, so the sampled overlap is 14 cm.
 - **After:** a separately authored detour at frame 3 keeps more than 2 cm of clearance. The minimum support margin is 7 cm. The body, first and last samples and planted markers did not move. The checker did not author this edit.
 
-For a saved armature and real evaluated poses, see [optional Blender sampling and controls](BLENDER.md). Only use trusted local scenes. Neither test certifies the skinned surface or an artistic result.
+For a saved armature and real evaluated poses, see [optional Blender sampling and controls](BLENDER.md). Only use trusted local scenes. The proxy tests do not certify the skinned surface or an artistic result. [Check selected deformed mesh regions at subframes](SURFACE.md) separately, especially for twists a bone axis cannot capture. Keep both verdicts; a sampled surface PASS never clears a failed or unresolved proxy check.
 
 ## How an agent should use the report
 
