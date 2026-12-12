@@ -1,4 +1,4 @@
-import unittest,sys,tempfile,json,hashlib,subprocess
+import unittest,sys,tempfile,json,hashlib,subprocess,os
 from pathlib import Path
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
@@ -9,6 +9,38 @@ class Contracts(unittest.TestCase):
   self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name)
  def job(self,op,args=None,output='result.json',**extra):
   return {'operation':op,'args':args or {},'output':output,**extra}
+ def launcher(self,command,path,expected):
+  result=subprocess.run(['pwsh','-NoProfile','-File',str(ROOT.parents[1]/'ark.ps1'),command,'-Job',path.name],
+   cwd=path.parent,env={**os.environ,'ARK_PYTHON':sys.executable},capture_output=True,text=True,timeout=90)
+  self.assertEqual(result.returncode,expected,result.stderr or result.stdout)
+  if expected==2:
+   self.assertEqual(json.loads(result.stderr)['status'],'error')
+  else:
+   return json.loads(result.stdout)
+ @unittest.skipUnless(sys.platform=='win32','Windows PowerShell 7 launcher')
+ def test_launcher_validate_before_job(self):
+  path=self.root/'my job.json';report=self.root/'result.json'
+  path.write_text(json.dumps(self.job('nonexistent')))
+  self.launcher('validate',path,2)
+  self.assertFalse(report.exists())
+  path.write_bytes((ROOT.parents[1]/'examples/fabrik.json').read_bytes())
+  check=self.launcher('validate',path,0)
+  self.assertIs(check['pass'],True);self.assertEqual(check['operation'],'fabrik')
+  self.assertEqual(check['output'],report.name);self.assertIn('structural preflight only',check['scope'])
+  self.assertFalse(report.exists())
+  self.assertIs(self.launcher('job',path,0)['pass'],True)
+  saved=report.read_bytes();self.assertIs(json.loads(saved)['pass'],True)
+  self.launcher('validate',path,2)
+  self.assertEqual(report.read_bytes(),saved)
+ @unittest.skipUnless(sys.platform=='win32','Windows PowerShell 7 launcher')
+ def test_launcher_validate_worker_manifest_without_execution(self):
+  path=self.root/'job [1].json';manifest=self.root/'worker.json'
+  path.write_text(json.dumps(self.job('blender_worker',{'worker':'compute_probe','job':manifest.name})))
+  manifest.write_text('{"report":"worker-result.json"}')
+  self.assertEqual(self.launcher('validate',path,0)['operation'],'blender_worker')
+  manifest.write_text('{"report":"result.json"}')
+  self.launcher('validate',path,2)
+  self.assertEqual(set(self.root.iterdir()),{path,manifest})
  def test_unknown_job_field(self):
   with self.assertRaises(ValueError):a.run(self.job('capabilities',typo=True),self.root)
   self.assertFalse((self.root/'result.json').exists())
