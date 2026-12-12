@@ -1,5 +1,5 @@
 """Bounded deterministic geometry, motion and resource primitives."""
-import numpy as np, cv2, trimesh, math
+import numpy as np, cv2, trimesh, math, json
 from scipy.spatial.transform import Rotation, Slerp
 from scipy.sparse import coo_matrix,eye
 from scipy.sparse.linalg import spsolve
@@ -78,13 +78,23 @@ def visual_hull(root,views,bounds,resolution,output):
  return {'pass':bool(m.is_volume),'mesh':save_mesh(root,output,m),'voxel_m':float(step),'input_masks':[{'file':x['mask'],'sha256':digest(safe(root,x['mask']))} for x in views],'scope':'calibrated visual hull; no hidden concavity recovery'}
 def landmark_projection(points,views,max_p95_px=3):
  p=arr(points);p=np.c_[p,np.ones(len(p))];rows=[]
+ view_ids=set();projection_splits={}
  for v in views:
   holdout=v.get('holdout',False)
   if type(holdout) is not bool:raise ValueError('holdout must be a boolean')
-  uv=p@arr(v['projection'],(3,4)).T
+  view_id=v['id']
+  # Preserve structured JSON ids without conflating them with strings.
+  key=(json.dumps(view_id,sort_keys=True),) if isinstance(view_id,(list,dict)) else view_id
+  if key in view_ids:raise ValueError('duplicate view id')
+  view_ids.add(key)
+  # Exact numeric reuse across splits only; this does not establish camera independence.
+  projection=arr(v['projection'],(3,4))
+  if projection_splits.setdefault(tuple(projection.flat),holdout)!=holdout:
+   raise ValueError('projection reused across training and holdout views')
+  uv=p@projection.T
   if np.any(uv[:,2]<=1e-8):raise ValueError('behind camera')
   q=uv[:,:2]/uv[:,2,None];err=np.linalg.norm(q-arr(v['pixels'],q.shape),axis=1);p95=float(np.percentile(err,95))
-  rows.append({'id':v['id'],'holdout':holdout,'p95_px':p95,'max_px':float(err.max()),'pass':p95<=max_p95_px})
+  rows.append({'id':view_id,'holdout':holdout,'p95_px':p95,'max_px':float(err.max()),'pass':p95<=max_p95_px})
  return {'pass':bool(rows and any(x['holdout'] for x in rows) and all(x['pass'] for x in rows)),'views':rows,'scope':'explicit correspondences, not automatic detection'}
 def regional_compare(root,reference,candidate,regions,output,max_mean_delta=8,min_iou=.9):
  from ark_quality3 import read_rgba,foreground_mask,image_lab

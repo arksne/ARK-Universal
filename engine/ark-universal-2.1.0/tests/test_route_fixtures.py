@@ -34,6 +34,33 @@ class RouteFixtures(unittest.TestCase):
     with self.assertRaisesRegex(ValueError,'holdout'):
      a.run({'operation':'landmark_projection','args':self.landmark_args(holdout=value),'output':out},self.root)
     self.assertFalse((self.root/out).exists())
+ def shifted_landmark_view(self,view_id):
+  return dict(id=view_id,holdout=True,projection=[[1,0,0,1],[0,1,0,0],[0,0,1,0]],pixels=[[1,0],[2,0]])
+ def test_landmark_projection_keeps_distinct_training_and_holdout(self):
+  args=self.landmark_args();train=args['views'][0]
+  held=self.shifted_landmark_view('shifted')
+  for views in ([train,held],[held,train]):
+   rows=self.run_op('landmark_projection',{**args,'views':views})['views']
+   self.assertEqual([(r['id'],r['holdout'],r['p95_px'],r['max_px']) for r in rows],
+                    [(v['id'],v.get('holdout',False),0,0) for v in views])
+  # Different observations on the same side of the split remain valid.
+  args['views'].extend([{**train,'id':'repeat'},held])
+  self.assertEqual(len(self.run_op('landmark_projection',args)['views']),3)
+ def test_landmark_projection_rejects_reused_views_without_report(self):
+  args=self.landmark_args();train=args['views'][0]
+  duplicate=self.shifted_landmark_view(train['id'])
+  reused={**train,'id':'renamed','holdout':True,
+          'projection':[[1.,0,0,-0.],[0,1,0,0],[0,0,1.,0]]}
+  other=self.shifted_landmark_view('other')
+  for i,(views,reason) in enumerate([([train,duplicate],'duplicate view id'),
+                                     ([train,{**duplicate,'holdout':False}],'duplicate view id'),
+                                     ([train,other,reused],'projection'),
+                                     ([reused,other,train],'projection')]):
+   with self.subTest(case=i):
+    out=f'reused-landmark-{i}.json'
+    with self.assertRaisesRegex(ValueError,reason):
+     a.run({'operation':'landmark_projection','args':{**args,'views':views},'output':out},self.root)
+    self.assertFalse((self.root/out).exists())
  def template_args(self):
   return dict(vertices=[[0,0,0],[1,0,0],[0,1,0]],edges=[[0,1],[1,2],[2,0]],
               landmarks=[dict(vertex=0,target=[0,0,0]),dict(vertex=1,target=[1,0,.1])])
