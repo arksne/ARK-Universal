@@ -11,11 +11,12 @@ import bpy
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import blender_surface as skin
+import keyed_sweep
 from blender_motion import validate_spec as validate_motion
 from blender_repair import _curves, _new, _scene
 from repair_key import encode, publish, require
 from repair_policy import LIMIT, validate_profiles, validate_spec
-from repair_sweep import RIGID_SCOPE
+from repair_sweep import KEYED_SCOPE, RIGID_SCOPE
 from rigid_sweep import assess
 from run import read_input
 
@@ -31,7 +32,7 @@ def _translation(obj):
     return tuple(w.translation)
 
 
-def _tracks(rig, pose, cuts):
+def _tracks(rig, pose, cuts, keyed):
     """Keep the unwrapped, stored scalar angles. All moving channels share keys.
 
     In particular a Blender LINEAR FCurve can snap to a nearby key. An
@@ -52,8 +53,12 @@ def _tracks(rig, pose, cuts):
         if not is_angle and curve.data_path != pose.path_from_id("location"):
             continue
         keys = {p.co.x: p.co.y for p in curve.keyframe_points}
-        require(curve.extrapolation == "CONSTANT" and all(t.is_integer() for t in keys)
-                and all(t in keys for t in cuts), "expected synchronized integer keys on each region channel")
+        if keyed:
+            require(curve.extrapolation == "CONSTANT" and all(not (t * 256 % 1) for t in keys)
+                    and all(t in keys for t in cuts), "expected synchronized dyadic keys on each region channel")
+        else:
+            require(curve.extrapolation == "CONSTANT" and all(t.is_integer() for t in keys)
+                    and all(t in keys for t in cuts), "expected synchronized integer keys on each region channel")
         values = [keys[t] for t in cuts]
         j = curve.array_index
         if is_angle:
@@ -63,8 +68,8 @@ def _tracks(rig, pose, cuts):
             for p, v in zip(location, values):
                 p[j] = v
         # The RNA interpolation label alone does not expose discrete/int flags.
-        for t, a, b in zip(cuts, values, values[1:]):
-            require(all(abs(curve.evaluate(t + u) - ((1-u)*a + u*b)) <= 1e-6
+        for t, end, a, b in zip(cuts, cuts[1:], values, values[1:]):
+            require(all(abs(curve.evaluate(t + u*(end-t)) - ((1-u)*a + u*b)) <= 1e-6
                         for u in (0., .25, .5, .75, 1.)), "nonlinear or quantized channel")
     require(all(v == 0 for i, v in enumerate(rotation) if i != axis)
             and all(abs(x) <= 1 for p in location for x in p)
@@ -134,7 +139,7 @@ class _Region:
         return predicted, max(errors)
 
 
-def _model(rig, region, selection, cuts):
+def _model(rig, region, selection, cuts, keyed):
     obj, layout, (slot, faces, _, vertices) = selection
     require(len(obj.modifiers) == 1 and obj.data.shape_keys is None, "expected one unmasked skin")
     mod = obj.modifiers[0]
@@ -173,16 +178,24 @@ def _model(rig, region, selection, cuts):
     # scale, one extra micrometre greatly exceeds binary64 roundoff here.
     radius = max(math.hypot(*p) for p in points.values()) + 1e-6
     require(radius <= 10, "rotation radius out of bounds")
-    axis, angles, locations = _tracks(rig, pose, cuts)
+    axis, angles, locations = _tracks(rig, pose, cuts, keyed)
     centres = [[a + x for a, x in zip(pivot, _transform(basis, loc))] for loc in locations]
     return _Region(pose.name, basis, axis, angles, centres, points, radius, ids, skin._hash([region, slot, ids]))
 
 
-def _audit(blend, plan, regions, cuts):
-    require(bpy.app.version_string == "4.3.2" and -1024 <= cuts[0] < cuts[-1] <= 1024,
-            "expected Blender 4.3.2 with dyadic probes in +/-1024 frames")
+def _read_edit(blend, plan):
     _, rig, pose, axis, _ = _scene(blend, plan)
     key, _, _ = _curves(rig, plan, (pose.path_from_id(plan["channel"]), axis))
+    return rig, key
+
+
+def _audit(blend, plan, regions, cuts, prepared=None):
+    require(bpy.app.version_string == "4.3.2" and -1024 <= cuts[0] < cuts[-1] <= 1024,
+            "expected Blender 4.3.2 with dyadic probes in +/-1024 frames")
+    keyed = prepared is not None
+    if keyed:
+        require(keyed_sweep.can_bound(cuts), "expected synchronized key times on the 1/256 frame lattice")
+    rig, key = prepared if keyed else _read_edit(blend, plan)
     require(key.co.y in plan["values"], "not a requested candidate")
     selections = []
     for region in regions:
@@ -193,7 +206,7 @@ def _audit(blend, plan, regions, cuts):
         selections.append((obj, layout, skin._binding(obj, region, layout)))
     left, right = selections
     require(left[0] != right[0] or left[2][3].isdisjoint(right[2][3]), "regions share vertices")
-    models = [_model(rig, region, selection, cuts) for region, selection in zip(regions, selections)]
+    models = [_model(rig, region, selection, cuts, keyed) for region, selection in zip(regions, selections)]
     topology = [m.topology for m in models]
     radii = [m.radius for m in models]
     angles = list(zip(*(m.angles for m in models)))
@@ -210,8 +223,9 @@ def _audit(blend, plan, regions, cuts):
         require(row["surface"]["status"] != "UNKNOWN", "native " + row["surface"]["reason"])
         graph = bpy.context.evaluated_depsgraph_get()
         result = []
+        progress = keyed_sweep.progress(cuts, frame) if keyed else frame - cuts[0]
         for model, (obj, _, _), signature in zip(models, selections, row["geometry_sha256"]):
-            points, error = model.probe(frame - cuts[0], obj, graph, signature)
+            points, error = model.probe(progress, obj, graph, signature)
             max_error = max(max_error, error)
             result.append(points)
         return (*result, row if row["surface"]["status"] == "FAIL" else None)
@@ -224,14 +238,15 @@ def _audit(blend, plan, regions, cuts):
             sample_error = f"{exc} at frame {frame}"
             raise
 
-    verdict = assess(cuts, radii, angles, sample, reserve_m=RESERVE, max_depth=12, max_probes=1025)
+    verdict = assess(cuts, radii, angles, sample, reserve_m=RESERVE, max_depth=12, max_probes=1025,
+                     frame_ticks=4096 if keyed else None)
     if sample_error:
         verdict["reason"] = sample_error
     return dict(verdict, topology_sha256=topology, radii_m=radii, max_probe_error_m=max_error,
                 bones=bones, angles_rad=angles)
 
 
-def run(blend, spec, motion_profile, surface_profile, report):
+def run(blend, spec, motion_profile, surface_profile, report, keyed=False):
     require(bpy.app.background and not bpy.context.preferences.filepaths.use_scripts_auto_execute,
             "use background mode with autoexec disabled")
     require(blend.suffix.lower() == ".blend" and blend.is_file() and not blend.is_symlink(),
@@ -249,8 +264,16 @@ def run(blend, spec, motion_profile, surface_profile, report):
                    first=first, last=last, regions=regions, reserve_m=RESERVE, blend_sha256=sources[blend],
                    spec_sha256=sources[spec], motion_profile_sha256=sources[motion_profile],
                    surface_profile_sha256=sources[surface_profile])
+    cuts = list(range(first, last+1))
+    prepared = None
+    if keyed:
+        prepared = _read_edit(blend, plan)
+        rig, _ = prepared
+        cuts = keyed_sweep.from_action(rig.animation_data.action, first, last)["cuts"]
+        require(keyed_sweep.events(cuts) <= set(surface["frames"]), "not all keyed probes were requested")
+        receipt.update(schema="ark.keyed-sweep.v1", scope=KEYED_SCOPE, cuts=cuts)
     try:
-        receipt.update(_audit(blend, plan, regions, list(range(first, last+1))))
+        receipt.update(_audit(blend, plan, regions, cuts, prepared))
     except ValueError as exc:
         receipt.update(status="UNKNOWN", reason=str(exc), probes=0, intervals=0, leaves=[], witness=None,
                        min_margin_m=None, unresolved_interval=None, topology_sha256=None, radii_m=None,
@@ -263,5 +286,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for flag in ("--blend", "--spec", "--motion-profile", "--surface-profile", "--report"):
         parser.add_argument(flag, type=Path, required=True)
+    parser.add_argument("--keyed", action="store_true")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
-    run(**{key: path.absolute() for key, path in vars(args).items()})
+    keyed = vars(args).pop("keyed")
+    run(keyed=keyed, **{key: path.absolute() for key, path in vars(args).items()})

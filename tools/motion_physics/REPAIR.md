@@ -11,6 +11,10 @@ rigidly weighted regions, add [`--require-rigid-sweep`](RIGID_SWEEP.md) to
 require a separate bound over the whole synchronized motion model. The
 optional mode uses a distinct report schema and can also return UNKNOWN.
 
+If fractional keys can hide the **original** crossing or a brief weight shift,
+use [`--require-keyed-sweep`](KEYED_SWEEP.md) instead. It discovers those
+keys before deciding whether to test any edits.
+
 ## Reproduce the loaded-sleeve control
 
 Use Python 3.12 and **Blender 4.3.2** from the repository root. Set

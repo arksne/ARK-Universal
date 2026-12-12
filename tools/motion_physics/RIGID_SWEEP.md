@@ -39,6 +39,11 @@ fast excursion on fractional keys. The sampled edit passes, yet a separate
 The guard returns UNKNOWN for that motion and for a Preserve Volume skin.
 It does not infer these collisions from unsupported input.
 
+For that fast excursion, [`--require-keyed-sweep`](KEYED_SWEEP.md) instead
+checks the actual key times and neighboring midpoints on the input and
+every trial. It rejects the 20.625 mm example with the intersecting faces
+and can approve a separate synchronized fractional-key correction.
+
 ## Read the evidence
 
 Without the flag the original request, behavior and `ark.motion-repair.v1`
