@@ -115,6 +115,36 @@ class RouteFixtures(unittest.TestCase):
     args=dict(joints=joints,parents=parents,targets=[dict(joint=joint,position=joints[1])])
     with self.assertRaises(ValueError):a.run({'operation':'multi_effector_ik','args':args,'output':out},self.root)
     self.assertFalse((self.root/out).exists())
+ def sew_args(self,output):
+  panels=[dict(id=name,pattern=[[0,0],[1,0],[0,1]],initial=[[0,0,0],[side,0,0],[0,1,0]],faces=[[0,1,2]])
+          for name,side in [('A',1),('B',-1)]]
+  return dict(panels=panels,seams=[dict(a='A',b='B',pairs=[[0,0],[2,2]])],colliders=[],
+              output=output,steps=1,iterations=2,dt=.05)
+ def test_sew_patterns_pins_only_the_authored_panel(self):
+  for panel in (0,1):
+   with self.subTest(panel=panel):
+    mesh=self.root/f'panels-{panel}.obj';args=self.sew_args(mesh.name)
+    args['panels'][panel]['pins']=[1]
+    r=self.run_op('sew_patterns',args)
+    self.assertEqual(r['seam_pairs'],[[0,3],[2,5]])
+    self.assertEqual(r['mesh']['sha256'],hashlib.sha256(mesh.read_bytes()).hexdigest())
+    vertices=[list(map(float,line.split()[1:])) for line in mesh.read_text().splitlines() if line.startswith('v ')]
+    self.assertEqual(len(vertices),6)
+    self.assertEqual(vertices[3*panel+1],args['panels'][panel]['initial'][1])
+    # Both tips have local index 1, but only the unpinned one falls.
+    self.assertAlmostEqual(vertices[3*(1-panel)+1][2],-9.81*.05**2,places=8)
+ def test_sew_patterns_rejects_invalid_local_pins_without_outputs(self):
+  # On the combined mesh, 4 in A aliases B[1] and -2 in B aliases A[1].
+  cases=[(0,[4]),(1,[-2]),(0,[3]),(1,[-1])]
+  cases.extend((1,[value]) for value in (True,False,1.0,1.9,'1',None,[1],2**100))
+  cases.extend((0,pins) for pins in ('1',{'1':True},None,1,[1,1]))
+  for n,(panel,pins) in enumerate(cases):
+   with self.subTest(panel=panel,pins=pins):
+    mesh=self.root/f'bad-panels-{n}.obj';report=self.root/f'bad-panels-{n}.json'
+    args=self.sew_args(mesh.name);args['panels'][panel]['pins']=pins
+    with self.assertRaises(ValueError):
+     a.run({'operation':'sew_patterns','args':args,'output':report.name},self.root)
+    self.assertFalse(mesh.exists());self.assertFalse(report.exists())
  def test_deformation_audit_measures_integer_edges(self):
   rest=[[0,0,0],[1,0,0],[2,0,0]];args=dict(rest=rest,posed=rest,edges=[[1,2],[0,1]])
   good=self.run_op('deformation_audit',args)
