@@ -1,4 +1,4 @@
-"""Smoke-test two PUBLIC, trusted control GLBs; never run participant code."""
+"""Smoke-test four PUBLIC, trusted control GLBs; never run participant code."""
 import argparse
 import hashlib
 import json
@@ -9,8 +9,14 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve()
-VARIANTS = ("complete", "no-tab")
-TAB = {"tab.center", "tab.top.left", "tab.top.right"}
+# Expected probe IDs and first hits (complete, perturbed) in millimetres.
+PERTURBATIONS = {
+    "no-tab": ({"tab.center", "tab.top.left", "tab.top.right"}, 28, 10),
+    "slot-web": ({"slot.center", "slot.corner.left.front", "slot.corner.left.rear",
+                  "slot.corner.right.front", "slot.corner.right.rear"}, None, 1),
+    "cup-cap": ({"cup.center"} | {f"cup.r12.{i}" for i in range(8)}, 10, 58),
+}
+VARIANTS = ("complete", *PERTURBATIONS)
 
 
 def sha256(path):
@@ -55,13 +61,24 @@ def controls(root):
     bpy.context.collection.objects.link(cup)
     cup.location = (0.042, 0.008, 0)
 
-    for variant in VARIANTS:
-        if variant == "no-tab":
-            bpy.data.objects.remove(tab, do_unlink=True)
+    def export(variant):
         status = bpy.ops.export_scene.gltf(filepath=str(root / (variant + ".glb")),
                                            export_format="GLB", export_animations=False)
         if status != {"FINISHED"}:
             raise RuntimeError("GLB export did not finish")
+
+    export("complete")
+    # Change one feature at a time, never carrying an obstruction into the next GLB.
+    web = box("web", -65, -15, -29, -19, 0, 1)
+    export("slot-web")
+    bpy.data.objects.remove(web, do_unlink=True)
+    bpy.ops.mesh.primitive_cylinder_add(vertices=count, radius=0.014, depth=0.001,
+                                       location=(0.042, 0.008, 0.0575))
+    cap = bpy.context.object
+    export("cup-cap")
+    bpy.data.objects.remove(cap, do_unlink=True)
+    bpy.data.objects.remove(tab, do_unlink=True)
+    export("no-tab")
 
 
 def measure(root, variant):
@@ -104,28 +121,36 @@ def measure(root, variant):
 def receipt(root, version):
     from desk_organizer import score
 
-    data = [json.loads((root / (v + ".json")).read_text(encoding="utf-8")) for v in VARIANTS]
-    good, bad = (score(d) for d in data)
-    if good != {"status": "sampled_pass", "mismatches": []} or (
-        bad["status"] != "sampled_fail" or set(bad["mismatches"]) != TAB
-    ):
-        raise ValueError(f"unexpected control verdicts: {good}, {bad}")
+    data = {v: json.loads((root / (v + ".json")).read_text(encoding="utf-8")) for v in VARIANTS}
+    verdicts = {v: score(d) for v, d in data.items()}
+    if verdicts["complete"] != {"status": "sampled_pass", "mismatches": []}:
+        raise ValueError(f"unexpected complete control verdict: {verdicts['complete']}")
 
     def close(a, b):
         return a is b if a is None or b is None else math.isclose(a, b, abs_tol=0.001, rel_tol=0)
-    for a, b in zip(data[0]["bounds"], data[1]["bounds"]):
-        if not all(close(x, y) for x, y in zip(a, b)):
-            raise ValueError("bounds changed when the tab was removed")
-    before, after = ({h["id"]: h["z"] for h in d["hits"]} for d in data)
-    changed = {key for key in before if not close(before[key], after[key])}
-    if changed != TAB or not all(close(before[k], 28) and close(after[k], 10) for k in TAB):
-        raise ValueError(f"unexpected control differences: {changed}")
+
+    baseline = data["complete"]
+    before = {h["id"]: h["z"] for h in baseline["hits"]}
+    changes = {}
+    for variant, (expected, start, end) in PERTURBATIONS.items():
+        verdict = verdicts[variant]
+        if verdict["status"] != "sampled_fail" or set(verdict["mismatches"]) != expected:
+            raise ValueError(f"unexpected {variant} verdict: {verdict}")
+        for a, b in zip(baseline["bounds"], data[variant]["bounds"]):
+            if not all(close(x, y) for x, y in zip(a, b)):
+                raise ValueError(f"{variant} changed the bounds")
+        after = {h["id"]: h["z"] for h in data[variant]["hits"]}
+        changed = {key for key in before if not close(before[key], after[key])}
+        if changed != expected or not all(close(before[k], start) and close(after[k], end)
+                                          for k in expected):
+            raise ValueError(f"unexpected {variant} differences: {changed}")
+        changes[variant] = {k: [before[k], after[k]] for k in sorted(changed)}
     return {"test": "public_glb_geometry_controls", "blender": version, "trial_status": "NOT_RUN",
             "script_sha256": sha256(HERE), "scorer_sha256": sha256(HERE.with_name("desk_organizer.py")),
             "files_sha256": {name: sha256(root / name) for v in VARIANTS
                              for name in (v+".glb", v+".json")},
-            "probe_count": len(before), "controls": dict(zip(VARIANTS, (good, bad))),
-            "changed_heights_mm": {k: [before[k], after[k]] for k in sorted(changed)}}
+            "probe_count": len(before), "controls": verdicts,
+            "changed_heights_mm": changes["no-tab"], "changes_by_variant_mm": changes}
 
 
 def run(blender):

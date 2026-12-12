@@ -65,7 +65,7 @@ provenance, or certify geometry between probes. Its analytic tests are not the
 private Blender controls, camera calibration, or blind trials required above.
 Keep this whole directory off all participant machines. Comparison status: **NOT_RUN**.
 
-## Operator smoke: measure two public GLB controls in Blender
+## Operator smoke: measure four public GLB controls in Blender
 
 From the repository root with Blender on PATH (or pass `--blender` and its absolute executable path):
 
@@ -73,7 +73,15 @@ From the repository root with Blender on PATH (or pass `--blender` and its absol
 python -B docs/benchmarks/evaluator/blender_glb_controls.py
 ```
 
-This local smoke generates two original, uncompressed fixtures in a disposable directory, then reimports **each** GLB in a separate factory-clean, autoexec-disabled Blender process. It measures world-space mesh bounds and casts the same 41 rays through the imported triangles. The complete control must pass; removing only the rear tab must change exactly three hits from 28 to 10 mm, with all other hits and bounds unchanged within 0.001 mm. The final JSON prints per-run asset, measurement, script and scorer SHA-256 hashes and the Blender version. Blender is not installed by the portable CI workflow.
+This local smoke generates four original, uncompressed fixtures in a disposable directory, then reimports **each** GLB in a separate factory-clean, autoexec-disabled Blender process. It measures world-space mesh bounds and casts the same 41 rays through the imported triangles. The complete control must pass. Three separate copies must fail **only** at these probes:
+
+| Change from complete | First-hit changes |
+| --- | --- |
+| Remove rear tab (`no-tab`) | Three tab tops: 28 → 10 mm |
+| Seal slot bottom (`slot-web`) | Center and four inside corners: miss → 1 mm |
+| Cap cup flush with rim (`cup-cap`) | Center and eight r12 probes: 10 → 58 mm |
+
+Each comparison checks these heights, all remaining hits and all six unchanged bounds within 0.001 mm. The JSON reports `changes_by_variant_mm` and keeps `changed_heights_mm` for the original tab test. It also prints per-run asset, measurement, script and scorer SHA-256 hashes and the Blender version. Blender is not installed by the portable CI workflow.
 
 These public, sharp-edged controls test geometry extraction only. They do not load submissions, test appearance, stand in for the private camera/controls or run any of the four comparison arms. Keep the evaluator out of participant workspaces. Stage 8 comparison: **NOT_RUN**.
 

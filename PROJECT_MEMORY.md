@@ -83,3 +83,5 @@
 - 2026-12-04 — Owner explicitly authorized one push of the tested alpha to origin/main. Historical tags, license and version identifiers unchanged. Original full-stage criteria remain open. Future remote writes still require separate authorization.
 
 - 2026-12-11 — Stage 8 preparation only: `docs/benchmarks/evaluator/verify_trial_inputs.py` compares staged bytes with the frozen brief and a schedule regenerated from a separate seed. `python -B -m unittest discover -s docs/benchmarks/evaluator`: 22/22 on isolated Python 3.12 synthetic controls. Comparison NOT_RUN; still need independent workspace isolation, budget metering and private camera calibration before trials.
+
+- 2026-12-12 — Stage 8 operator smoke only: `python -B docs/benchmarks/evaluator/blender_glb_controls.py` twice on Blender 4.3.2. Four GLBs independently reimported per run: complete passed; slot web, cup cap and missing tab changed only the expected 5, 9 and 3 hits respectively. Eight file hashes matched across runs. Evaluator unittest discovery 25/25 on Python 3.12. Geometry extraction only; no private camera, visual evaluation or participant sessions. Comparison NOT_RUN.
