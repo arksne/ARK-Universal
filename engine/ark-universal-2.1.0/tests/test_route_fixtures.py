@@ -319,6 +319,42 @@ class RouteFixtures(unittest.TestCase):
  def test_compare_rgb(self):
   self.images();args=dict(reference='ref.png',candidate='same.png',regions=[dict(id='center',rect=[16,16,32,32],fire=True)])
   self.run_op('compare_rgb',args);self.run_op('compare_rgb',{**args,'candidate':'bad.png'},False)
+ def test_compare_rgb_warm_counts_and_empty_reference(self):
+  for name,color in [('cold.png',[0,0,0]),('warm.png',[0,120,220])]:
+   self.assertTrue(cv2.imwrite(str(self.root/name),np.full((8,8,3),color,np.uint8)))
+  for ref,cand,required,passed,counts,loss,iou in [
+   ('cold.png','cold.png',True,False,(0,0),0.,0.),
+   ('cold.png','cold.png',False,True,(0,0),0.,0.),
+   ('warm.png','warm.png',True,True,(64,64),0.,1.),
+   ('warm.png','cold.png',True,False,(64,0),1.,0.),
+   ('cold.png','warm.png',True,False,(0,64),0.,0.)]:
+   with self.subTest(reference=ref,candidate=cand,required=required):
+    region=dict(id='effect',rect=[0,0,8,8],fire=required)
+    result=self.run_op('compare_rgb',dict(reference=ref,candidate=cand,regions=[region]),passed)
+    full,row=result['regions']
+    self.assertIs(row['pass'],passed)
+    if ref==cand:
+     self.assertIs(full['pass'],True)
+     self.assertEqual((row['ssim'],row['mean_delta_e'],row['p95_delta_e']),(1.,0.,0.))
+    for item in (full,row):
+     self.assertEqual((item['warm_pixels_reference'],item['warm_pixels_candidate']),counts)
+     self.assertEqual((item['warm_area_loss'],item['warm_iou']),(loss,iou))
+ def test_fx_quality_gate_reports_missing_required_warmth(self):
+  asset=self.root/'asset.bin';asset.write_bytes(b'synthetic FX fixture')
+  sha=lambda path:hashlib.sha256(path.read_bytes()).hexdigest()
+  image=self.root/'cold.png'
+  self.assertTrue(cv2.imwrite(str(image),np.zeros((8,8,3),np.uint8)))
+  frame=dict(frame=1,file=image.name,sha256=sha(image),seconds=1.)
+  manifest={'pass':True,'source_sha256':sha(asset),'baseline':[frame],'shared':[frame],'eevee':[frame]}
+  (self.root/'fx.json').write_text(json.dumps(manifest),encoding='utf8')
+  args=dict(manifest='fx.json',asset=asset.name,regions=[dict(id='required',rect=[0,0,8,8],fire=True)],required_frames=[1])
+  report=self.run_op('fx_quality_gate',args,False)
+  self.assertEqual(report['source_sha256'],sha(asset))
+  for view in (report['views'][0],report['eevee_comparison'][0]):
+   self.assertEqual((view['frame'],view['reference_sha256'],view['candidate_sha256']),(1,sha(image),sha(image)))
+   self.assertIs(view['pass'],False)
+   self.assertIs(view['regions'][1]['pass'],False)
+   self.assertEqual(view['regions'][1]['warm_area_loss'],0.)
  def test_render_mask(self):
   self.images();r=self.run_op('render_mask',dict(source='ref.png',mask_output='mask.png'))
   self.assertEqual(r['coverage'],.25);self.assertEqual(int(np.count_nonzero(cv2.imread(str(self.root/'mask.png'),0))),1024)
