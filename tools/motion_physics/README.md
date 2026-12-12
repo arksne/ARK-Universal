@@ -19,6 +19,8 @@ For a saved armature and real evaluated poses, see [optional Blender sampling an
 For a trusted Blender take with clear proxies but a measured skin crossing, [test bounded key alternatives](REPAIR.md) on copies. The separate repair command only saves an edit after repeating both checks on the selected file.
 For two rigidly weighted regions, add [`--require-rigid-sweep`](RIGID_SWEEP.md) to require a between-probe separation bound as well. Other skinning models cannot pass that optional gate.
 
+For brief motion on fractional keys, use [`--require-keyed-sweep`](KEYED_SWEEP.md) instead. It measures the source and candidates at actual keys and adjacent midpoints, checks support there, and requires a piecewise rigid bound.
+
 ## How an agent should use the report
 
 1. Profile the moving segments and loads; measure their actual world positions. Mark which feet are planted, when each interval starts and ends, and what must not move. Choose capsule radii that cover the relevant body parts. Treat anything not profiled as untested.

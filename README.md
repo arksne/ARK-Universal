@@ -39,6 +39,8 @@ With Blender installed, [check an animated skinned GLB](tools/blender_handoff/RE
 
 [Bound motion between probes](tools/motion_physics/RIGID_SWEEP.md) for two rigidly weighted regions. Add `--require-rigid-sweep` to reject a correction that looks clear at every sampled 1/64 frame but fails between them. Unsupported paths are not approved.
 
+[Catch a fast twist or weight shift](tools/motion_physics/KEYED_SWEEP.md) with `--require-keyed-sweep`. Check the original and each correction at actual action keys and nearby midpoints. Only a supported, synchronized rigid path can pass, even if all the sampled poses look clear.
+
 ## Layout
 ```text
 engine/             Versioned runtime modules, tests, contracts

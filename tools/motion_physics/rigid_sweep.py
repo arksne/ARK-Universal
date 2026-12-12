@@ -73,7 +73,7 @@ def _gaps(left, right):
 
 
 def assess(cuts, radii, angles, sample, *, clearance_m=0., reserve_m=2e-5,
-           max_depth=12, max_probes=1025):
+           max_depth=12, max_probes=1025, frame_ticks=None):
     """Bound ideal separation or return a native witness / unresolved interval.
 
     cuts: increasing frame numbers. radii: two upper bounds in metres.
@@ -81,6 +81,7 @@ def assess(cuts, radii, angles, sample, *, clearance_m=0., reserve_m=2e-5,
     (world_vertices_a, world_vertices_b, witness_dict_or_None), in metres,
     or raises ValueError for unsupported samples. A PASS leaf records
     [start, end, axis from A to B, lower margin in m after clearance].
+    When frame_ticks is set, refuse to subdivide beyond that exact time grid.
     Exact rational arithmetic on the supplied numbers; reported margins
     are rounded conservatively downward, never rounded up to a pass.
     """
@@ -100,7 +101,9 @@ def assess(cuts, radii, angles, sample, *, clearance_m=0., reserve_m=2e-5,
             and all(_pair(a) for a in angles) and callable(sample)
             and _number(clearance_m, 0) and _number(reserve_m, 0) and reserve_m > 0
             and type(max_depth) is int and 0 <= max_depth <= 12
-            and type(max_probes) is int and 2 <= max_probes <= 1025):
+            and type(max_probes) is int and 2 <= max_probes <= 1025
+            and (frame_ticks is None or (type(frame_ticks) is int and 1 <= frame_ticks <= 4096
+                 and not (frame_ticks & (frame_ticks - 1)) and all(not (t * frame_ticks % 1) for t in cuts)))):
         return report("UNKNOWN", "invalid_input")
     if len(cuts) > max_probes:
         return report("UNKNOWN", "probe_limit", [cuts[0], cuts[-1]])
@@ -166,7 +169,7 @@ def assess(cuts, radii, angles, sample, *, clearance_m=0., reserve_m=2e-5,
             return report("UNKNOWN", "probe_limit", [start, end])
         midpoint = (Fraction(start) + Fraction(end)) / 2
         mid = float(midpoint)
-        if mid != midpoint:
+        if mid != midpoint or (frame_ticks is not None and mid * frame_ticks % 1):
             unresolved = unresolved or ("time_resolution", [start, end])
             continue
         failure = probe(mid)
