@@ -1,0 +1,27 @@
+{
+  "schema": "ark.motion-physics-blender.v1",
+  "armature": "Balance Rig",
+  "first": 10,
+  "last": 12,
+  "interpolation": "linear_world_endpoints",
+  "mass_segments": [
+    {"bone": "Torso", "kg": 62, "fraction": 0.5},
+    {"bone": "Forearm.L", "kg": 18, "fraction": 0.5}
+  ],
+  "contacts": [
+    {
+      "id": "Foot.L", "start": 10, "end": 12, "bone": "Foot.L",
+      "markers_local_m": [[-0.04, 0, 0], [0.04, 0, 0], [0.04, 0.2, 0], [-0.04, 0.2, 0]]
+    },
+    {
+      "id": "Foot.R", "start": 10, "end": 12, "bone": "Foot.R",
+      "markers_local_m": [[-0.04, 0, 0], [0.04, 0, 0], [0.04, 0.2, 0], [-0.04, 0.2, 0]]
+    }
+  ],
+  "support_options": {"min_margin_m": 0.01, "max_drift_m": 0.005},
+  "capsules": [{"bone": "Forearm.L", "radius_m": 0.05}, {"bone": "Torso", "radius_m": 0.1}],
+  "allowed_pairs": [],
+  "clearance_m": 0.01,
+  "locked_frames": [10, 12],
+  "locked_bones": ["Torso", "Foot.L", "Foot.R", "Load"]
+}
