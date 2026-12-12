@@ -31,6 +31,8 @@ Use the stdio MCP transport by default. It is a privileged local tool, not a pub
 
 With Blender installed, [check an animated skinned GLB](tools/blender_handoff/README.md) by exporting a selected rig and measuring its motion in a fresh import. The standalone demo needs no MCP server.
 
+[Check weight transfer and body clearance](tools/motion_physics/README.md) from measured bone tracks. The Python CLI flags a sliding foot, an off-balance pose or an arm crossing the torso between frames. It compares an edited take against locked samples without editing your rig.
+
 ## Layout
 ```text
 engine/             Versioned runtime modules, tests, contracts

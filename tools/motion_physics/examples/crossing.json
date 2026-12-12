@@ -1,0 +1,53 @@
+{
+  "schema": "ark.motion-physics.v1",
+  "units": "m",
+  "fps": 24,
+  "mass_segments": [
+    {"bone": "Body", "kg": 54, "fraction": 0.5},
+    {"bone": "Arm", "kg": 6, "fraction": 0.5}
+  ],
+  "contacts": [{"id": "sole", "start": 1, "end": 4}],
+  "support_options": {"min_margin_m": 0.01, "max_drift_m": 0.005},
+  "capsules": [
+    {"bone": "Arm", "parent": null, "radius_m": 0.04},
+    {"bone": "Body", "parent": null, "radius_m": 0.12}
+  ],
+  "allowed_pairs": [],
+  "collision_options": {"interpolation": "linear_world_endpoints", "clearance_m": 0.02},
+  "locked_frames": [1, 4],
+  "locked_bones": ["Body"],
+  "frames": [
+    {
+      "frame": 1,
+      "bones": {
+        "Arm": {"head": [-0.4, 0, 0.9], "tail": [-0.4, 0, 1.2]},
+        "Body": {"head": [0, 0, 0.5], "tail": [0, 0, 1.5]}
+      },
+      "contacts": {"sole": [[-0.15, -0.1, 0], [0.15, -0.1, 0], [0.15, 0.1, 0], [-0.15, 0.1, 0]]}
+    },
+    {
+      "frame": 2,
+      "bones": {
+        "Arm": {"head": [-0.4, 0, 0.9], "tail": [-0.4, 0, 1.2]},
+        "Body": {"head": [0, 0, 0.5], "tail": [0, 0, 1.5]}
+      },
+      "contacts": {"sole": [[-0.15, -0.1, 0], [0.15, -0.1, 0], [0.15, 0.1, 0], [-0.15, 0.1, 0]]}
+    },
+    {
+      "frame": 3,
+      "bones": {
+        "Arm": {"head": [0.4, 0.04, 0.9], "tail": [0.4, 0.04, 1.2]},
+        "Body": {"head": [0, 0, 0.5], "tail": [0, 0, 1.5]}
+      },
+      "contacts": {"sole": [[-0.15, -0.1, 0], [0.15, -0.1, 0], [0.15, 0.1, 0], [-0.15, 0.1, 0]]}
+    },
+    {
+      "frame": 4,
+      "bones": {
+        "Arm": {"head": [0.4, 0, 0.9], "tail": [0.4, 0, 1.2]},
+        "Body": {"head": [0, 0, 0.5], "tail": [0, 0, 1.5]}
+      },
+      "contacts": {"sole": [[-0.15, -0.1, 0], [0.15, -0.1, 0], [0.15, 0.1, 0], [-0.15, 0.1, 0]]}
+    }
+  ]
+}
