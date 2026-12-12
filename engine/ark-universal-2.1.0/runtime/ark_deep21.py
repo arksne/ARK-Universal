@@ -1,4 +1,5 @@
 """Bounded deterministic geometry, motion and resource primitives."""
+from functools import cache
 import numpy as np, cv2, trimesh, math, json
 from scipy.spatial.transform import Rotation, Slerp
 from scipy.sparse import coo_matrix,eye
@@ -162,11 +163,21 @@ def texture_budget(images,budget_mb):
   seen.add(name);importance=scalar(i.get('importance',1),1e-12,100)
   if min(w,h,b)<1 or max(w,h)>16384 or not 0<importance<=100:raise ValueError('image')
   rows.append({'id':i['id'],'w':w,'h':h,'bpp':b,'importance':importance,'min_side':int(i.get('min_side',256))})
- def cost(r):return r['w']*r['h']*r['bpp']*4/3
- before=sum(map(cost,rows));limit=budget_mb*1024**2
- while sum(map(cost,rows))>limit:
+ @cache
+ def mip_texels(w,h):
+  # min_side limits source resizing only. Each mip axis continues down to one.
+  total=w*h
+  while w>1 or h>1:
+   w,h=max(1,w//2),max(1,h//2)
+   total+=w*h
+  return total
+ def cost(r):return mip_texels(r['w'],r['h'])*r['bpp']
+ before=after=sum(map(cost,rows));limit=budget_mb*1024**2
+ while after>limit:
   avail=[r for r in rows if min(r['w'],r['h'])//2>=r['min_side']]
   if not avail:break
-  r=max(avail,key=lambda q:cost(q)/q['importance']);r['w']//=2;r['h']//=2
- after=sum(map(cost,rows))
+  r=max(avail,key=lambda q:cost(q)/q['importance'])
+  after-=cost(r)
+  r['w']//=2;r['h']//=2
+  after+=cost(r)
  return {'pass':after<=limit,'before_mb':before/1024**2,'after_mb':after/1024**2,'images':rows,'scope':'uncompressed mip estimate, not measured VRAM or automatic texture resampling'}
