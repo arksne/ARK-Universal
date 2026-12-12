@@ -17,6 +17,7 @@ python -B tools/motion_physics/run.py --input tools/motion_physics/examples/corr
 For a saved armature and real evaluated poses, see [optional Blender sampling and controls](BLENDER.md). Only use trusted local scenes. The proxy tests do not certify the skinned surface or an artistic result. [Check selected deformed mesh regions at subframes](SURFACE.md) separately, especially for twists a bone axis cannot capture. Keep both verdicts; a sampled surface PASS never clears a failed or unresolved proxy check.
 
 For a trusted Blender take with clear proxies but a measured skin crossing, [test bounded key alternatives](REPAIR.md) on copies. The separate repair command only saves an edit after repeating both checks on the selected file.
+For two rigidly weighted regions, add [`--require-rigid-sweep`](RIGID_SWEEP.md) to require a between-probe separation bound as well. Other skinning models cannot pass that optional gate.
 
 ## How an agent should use the report
 

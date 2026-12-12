@@ -6,6 +6,11 @@ to the edge of the planted feet. `repair_key.py` tests **your explicit
 alternatives** on separate copies, keeps the smallest passing change and
 reopens it for verification. It never edits the original or invents a path.
 
+**The default checks selected times, not the space between them.** For two
+rigidly weighted regions, add [`--require-rigid-sweep`](RIGID_SWEEP.md) to
+require a separate bound over the whole synchronized motion model. The
+optional mode uses a distinct report schema and can also return UNKNOWN.
+
 ## Reproduce the loaded-sleeve control
 
 Use Python 3.12 and **Blender 4.3.2** from the repository root. Set
