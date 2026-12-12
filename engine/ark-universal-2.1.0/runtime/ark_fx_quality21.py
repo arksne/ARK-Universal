@@ -21,7 +21,7 @@ def compare_rgb(root,reference,candidate,regions,min_ssim=.985,max_mean_delta=2.
   fa,fb=fire(aa),fire(bb)
   warm_ref,warm_cand=int(fa.sum()),int(fb.sum())
   # An empty reference has no area to lose, but cannot verify a required effect.
-  area_loss=max(0.,1-warm_cand/warm_ref) if warm_ref else 0.
+  area_loss=max(0,warm_ref-warm_cand)/warm_ref if warm_ref else 0.
   fire_iou=float((fa&fb).sum()/max(1,(fa|fb).sum()))
   row={'id':r['id'],'ssim':ssim,'mean_delta_e':float(de.mean()),'p95_delta_e':float(np.percentile(de,95)),'warm_pixels_reference':warm_ref,'warm_pixels_candidate':warm_cand,'warm_area_loss':area_loss,'warm_iou':fire_iou}
   row['pass']=ssim>=min_ssim and row['mean_delta_e']<=max_mean_delta and row['p95_delta_e']<=max_p95_delta and (not r.get('fire') or (warm_ref>0 and area_loss<=max_fire_loss and fire_iou>=.9))
