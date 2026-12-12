@@ -226,6 +226,12 @@ def check_additional(motion, roots, cuts, rows, adaptive, result, *, rigid_chain
     if result["status"] != "PASS":
         return
     model, prediction = _trajectory(roots, motion, cuts, rigid_chains)
+    check_rows(motion, cuts, rows, adaptive, result,
+               lambda names, contacts, t: prediction(model, names, contacts, t, keyed_sweep.progress(cuts, t)))
+
+
+def check_rows(motion, cuts, rows, adaptive, result, predict_at):
+    """Compare every additional observation, including off-grid snap diagnostics."""
     contacts = motion["contacts"]
     profile = support_sweep._Profile(cuts, motion["mass_segments"], contacts,
                                      motion["support_options"], standalone=True)
@@ -235,11 +241,11 @@ def check_additional(motion, roots, cuts, rows, adaptive, result, *, rigid_chain
         t = row["frame"]
         if t not in known:
             active = profile.active(t)
-            predicted = prediction(model, profile.mass, contacts, t, keyed_sweep.progress(cuts, t))
+            predicted = predict_at(profile.mass, contacts, t)
             actual = profile.read(row, t, active)[2]
             ideal = profile.read(predicted, t, active)[2]
             largest = max(largest, max(support_sweep._dist2(a, b) for a, b in zip(actual, ideal)))
     result["max_additional_error_m"] = support_sweep._round(support_sweep._sqrt(largest, True), True)
-    if largest > Fraction(1e-5)**2:
+    if largest > Fraction(1e-5)**2 and result["status"] == "PASS":
         result.update(status="UNKNOWN", reason="model_disagreement", leaves=[],
                       min_margin_m=None, max_drift_m=None)

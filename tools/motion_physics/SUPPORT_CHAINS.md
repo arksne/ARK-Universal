@@ -9,6 +9,9 @@ them extra mass, editing keys or requiring a mesh.
 This is an opt-in model for the [read-only support audit](SUPPORT_AUDIT.md).
 The default root-only audit and the [key-repair gate](SUPPORT_SWEEP.md)
 keep their own scope. A chain result cannot authorize a repair.
+For independently timed LINEAR channels select
+[`--independent-keys`](SUPPORT_INDEPENDENT.md) **instead** of `--rigid-chains`;
+do not insert extra keys just to synchronize the tracks.
 
 ## Compare two loads on one locked take
 

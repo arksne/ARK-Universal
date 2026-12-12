@@ -17,7 +17,7 @@ else:
     from run_surface import require
 
 
-def _labels(motion, rows, cuts, adaptive, fps):
+def _labels(motion, rows, cuts, adaptive, fps, near_key_times=None):
     """Check the supplied labels. The caller binds cuts to the actual action."""
     require(type(motion) is dict and {"first", "last", "mass_segments", "contacts",
                                       "support_options"} <= motion.keys(), "missing support profile")
@@ -28,8 +28,11 @@ def _labels(motion, rows, cuts, adaptive, fps):
             and all(type(row) is dict for row in rows)
             and type(cuts) is list and 2 <= len(cuts) <= 32768+600
             and type(adaptive) is list and len(adaptive) <= 1025, "invalid support sample count")
+    near = [] if near_key_times is None else near_key_times
+    require(type(near) is list and len(near) % 2 == 0 and len(near) <= 124
+            and len(adaptive)+len(near) <= 1025, "invalid near-key probe count")
     times = [row.get("frame") for row in rows]
-    for seq in (cuts, times, adaptive):
+    for seq in (cuts, times, adaptive, near):
         require(all(keyed_sweep._exact(t) and first <= t <= last for t in seq)
                 and all(a < b for a, b in zip(seq, seq[1:])), "invalid support times")
     integers, keys = list(range(first, last+1)), set(cuts)
@@ -37,10 +40,19 @@ def _labels(motion, rows, cuts, adaptive, fps):
     _, fixed, reason = support_audit.native_grid(cuts, integers)
     require(not adaptive or (reason is None and all(t*4096 % 1 == 0 for t in adaptive)),
             "invalid adaptive support probes")
+    # The independent verifier binds this subset to actual contributor
+    # channels. Only complete, exact, two-sided pairs get these labels.
+    labels = {}
+    for left, right in zip(near[::2], near[1::2]):
+        knot = left + 1/16384
+        require(reason is None and knot in keys and knot == right - 1/16384
+                and support_audit.exact_time(left) and support_audit.exact_time(right)
+                and left*16384 % 1 == right*16384 % 1 == 0, "invalid near-key times")
+        labels[left], labels[right] = "near_key_before", "near_key_after"
     required = set(fixed)
-    require(times == sorted(required.union(adaptive)), "missing or unexpected support sample")
+    require(times == sorted(required.union(adaptive, near)), "missing or unexpected support sample")
     sources = ["integer" if t % 1 == 0 else "key" if t in keys else
-               "midpoint" if t in required else "adaptive" for t in times]
+               "midpoint" if t in required else labels.get(t, "adaptive") for t in times]
     return integers, sources, times == integers, reason in (None, "time_lattice")
 
 
@@ -101,14 +113,14 @@ def _gaps(profile, integers):
     return gaps
 
 
-def summarize(motion, rows, cuts, adaptive, fps):
+def summarize(motion, rows, cuts, adaptive, fps, *, near_key_times=None):
     """Measure the requested native poses in time order; never return PASS.
 
     The upstream schedule/replay must establish that these are the requested
     scene evaluations. Missing support (including flight) or a reduced time
     grid is UNKNOWN unless a real measured violation takes precedence.
     """
-    integers, sources, integer_only, complete = _labels(motion, rows, cuts, adaptive, fps)
+    integers, sources, integer_only, complete = _labels(motion, rows, cuts, adaptive, fps, near_key_times)
     contacts, mass = motion["contacts"], motion["mass_segments"]
     require(type(contacts) is list and len(contacts) <= 600 and all(
         type(c) is dict and {"id", "start", "end"} <= c.keys() for c in contacts), "invalid plants")

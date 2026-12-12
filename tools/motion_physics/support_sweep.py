@@ -259,11 +259,13 @@ def assess(cuts, mass_segments, contacts, options, tracks, probe, *,
 
 
 def _assess(cuts, mass_segments, contacts, options, bind, probe, *,
-            reserve_m, max_probes, max_depth, standalone):
+            reserve_m, max_probes, max_depth, standalone, phase_bounds=None):
     """Common interval proof. Bind trusted model code, never reported error estimates.
 
-    Both internal models enclose the second derivative on each complete cut.
+    The internal models enclose the second derivative on each complete cut.
     Its chord error scales by 1/4 under bisection, even for parented motion.
+    The optional independent-key phase allowance does NOT scale: a snap
+    can occur arbitrarily close to either endpoint of a small child span.
     """
     attempts = intervals = 0
     max_error2 = Fraction(0)
@@ -284,6 +286,11 @@ def _assess(cuts, mass_segments, contacts, options, bind, probe, *,
         profile = _Profile(cuts, mass_segments, contacts, options, standalone=standalone)
         error_bounds = bind(profile)
         reserve, intervals = Fraction(reserve_m), len(cuts)-1
+        if phase_bounds is not None:
+            require(standalone and type(phase_bounds) is tuple and len(phase_bounds) == intervals
+                    and all(type(row) is tuple and len(row) == 2
+                            and all(type(x) is Fraction and x >= 0 for x in row)
+                            for row in phase_bounds), "invalid independent phase allowance")
     except (ValueError, TypeError, KeyError, ArithmeticError):
         return report("UNKNOWN", "invalid_input")
     if len(cuts) > max_probes:
@@ -323,12 +330,13 @@ def _assess(cuts, mass_segments, contacts, options, bind, probe, *,
                 and len(errors) == sum(len(profile.anchors[k]) for k in active)
                 and all(type(e) is Fraction and e >= 0 for e in errors),
                 "invalid support chord bounds")
-        queue.append((a, b, active, com_error, errors, 0))
+        floor = phase_bounds[i] if phase_bounds is not None else (0, 0)
+        queue.append((a, b, active, com_error, errors, floor, 0))
 
     # Breadth first to find native violations before exhausting a tight region.
     unresolved = None
     while queue:
-        a, b, active, com_error, errors, depth = queue.popleft()
+        a, b, active, com_error, errors, floor, depth = queue.popleft()
         hull = profile.hull(active)
         if not hull:
             reason = "degenerate_support" if active else "no_support"
@@ -336,10 +344,16 @@ def _assess(cuts, mass_segments, contacts, options, bind, probe, *,
             continue
         margin2 = min(_margin2(samples[t][0][:2], hull) for t in (a, b))
         lo, hi = (profile.drift2(active, samples[t][1]) for t in (a, b))
-        upper = reserve + max(_sqrt(max(x, y), True)+e for x, y, e in zip(lo, hi, errors))
-        lower = _sqrt(max(Fraction(0), margin2), False) - reserve - com_error
+        upper = reserve + floor[1] + max(_sqrt(max(x, y), True)+e for x, y, e in zip(lo, hi, errors))
+        lower = _sqrt(max(Fraction(0), margin2), False) - reserve - floor[0] - com_error
         if lower >= profile.minimum and upper <= profile.limit:
             leaves.append([a, b, [k[0] for k in active], _round(lower, False), _round(upper, True)])
+            continue
+        # A split cannot improve an affine span's worst endpoint or its
+        # phase floor. Still search curved spans for a real violation,
+        # even if another bound is already inconclusive at an endpoint.
+        if phase_bounds is not None and not com_error and not any(errors):
+            unresolved = unresolved or ("phase_reserve", [a, b])
             continue
         mid = (a+b)/2
         if depth == max_depth or mid*4096 % 1:
@@ -351,7 +365,7 @@ def _assess(cuts, mass_segments, contacts, options, bind, probe, *,
         rejection = take(mid)
         if rejection:
             return rejection
-        child = (active, com_error/4, [e/4 for e in errors], depth+1)
+        child = (active, com_error/4, [e/4 for e in errors], floor, depth+1)
         queue.extend(((a, mid, *child), (mid, b, *child)))
 
     if unresolved:
