@@ -73,17 +73,23 @@ def _radius(point):
     return support_sweep._sqrt(sum(Fraction(x)**2 for x in point), True)
 
 
-def _link(row, links, count):
-    parent = row["parent"]
-    basis, offset, locations = row["basis"], row["offset"], row["locations"]
-    angles, axis, length = row["angles"], row["axis"], row["length"]
-    require(_vector(offset, 10, binary32=parent is not None)
-            and type(axis) is int and 0 <= axis <= 2
-            and keyed_sweep._exact(length) and 0 < length <= 10
-            and type(angles) is list and len(angles) == count
+def _link(name, row, links, count):
+    locations, angles = row["locations"], row["angles"]
+    require(type(angles) is list and len(angles) == count
             and all(keyed_sweep._exact(a) and abs(a) <= 2*LIMIT["rotation_euler"] for a in angles)
             and type(locations) is list and len(locations) == count
             and all(_vector(v, LIMIT["location"]) for v in locations),
+            "invalid chain transform or animation")
+    return _rest(row, links, locations, angles)
+
+
+def _rest(row, links, locations, angles):
+    """Combine an explicitly validated animation track and a native rest transform."""
+    parent = row["parent"]
+    basis, offset, axis, length = row["basis"], row["offset"], row["axis"], row["length"]
+    require(_vector(offset, 10, binary32=parent is not None)
+            and type(axis) is int and 0 <= axis <= 2
+            and keyed_sweep._exact(length) and 0 < length <= 10,
             "invalid chain transform or animation")
     gain = _gain(basis)
     path_l1 = radius = Fraction(0)
@@ -128,6 +134,13 @@ def validate(raw, motion, cuts, channels=None):
     Caller validates the motion profile. Supply channels on native extraction
     and receipt verification; omit only for math on an already bound schedule.
     """
+    model = _build(raw, motion, cuts, _link)
+    if channels is not None:
+        _channels(motion, model.links, cuts, channels)
+    return model
+
+
+def _build(raw, motion, cuts, make_link):
     require(type(raw) is dict and 1 <= len(raw) <= 128
             and support_sweep.standalone_window(cuts)
             and type(motion["first"]) is type(motion["last"]) is int
@@ -152,10 +165,8 @@ def validate(raw, motion, cuts, channels=None):
             name = row["parent"]
         for name in reversed(path):
             if name not in links:
-                links[name] = _link(raw[name], links, len(cuts))
+                links[name] = make_link(name, raw[name], links, len(cuts))
     require(raw.keys() == links.keys(), "unexpected bones outside support chains")
-    if channels is not None:
-        _channels(motion, links, cuts, channels)
     return _Model(tuple(cuts), MappingProxyType(links))
 
 
@@ -179,6 +190,10 @@ def predict(model, names, contacts, t, progress):
             offset = [a+b for a, b in zip(offset, _transform(link.basis, local))]
         poses[name] = offset, rotations[pair]
 
+    return _world(model, names, contacts, t, poses)
+
+
+def _world(model, names, contacts, t, poses):
     def world(name, point):
         # Depth <= 8, gain < 1.000081. Even with an off-axis marker each
         # intermediate vector norm is below sqrt(3)*10 + 1.000081 *

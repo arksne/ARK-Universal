@@ -6,7 +6,9 @@ when each sole patch is planted. It writes one JSON report, not a
 `.blend`. No mesh, crossing, candidate edit or MCP server is needed.
 
 If the hand or sole has a moving parent, use the optional
-[chain model](SUPPORT_CHAINS.md) with `--rigid-chains`. The instructions
+[chain model](SUPPORT_CHAINS.md) with `--rigid-chains`. For independently
+timed LINEAR channels, choose [`--independent-keys`](SUPPORT_INDEPENDENT.md)
+instead, including for a moving root. The instructions
 below cover the default, root-only model.
 
 ## Try two loads on the same motion
