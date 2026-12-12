@@ -73,6 +73,11 @@ class RepairTests(unittest.TestCase):
         self.assertFalse(kwargs.get("shell"))
         self.assertFalse(self.out.exists() or self.report.exists())
 
+    def test_sweep_flag_keeps_existing_startup_guards(self):
+        self.args.append("--require-rigid-sweep")
+        self.invoke_error(1)
+        self.assertFalse(self.report.exists() or self.out.exists())
+
     def test_publish_exact_bytes_no_replace_and_rollback_on_late_collision(self):
         staged = self.original.parent / "verified.blend"
         staged.write_bytes(b"verified copy")

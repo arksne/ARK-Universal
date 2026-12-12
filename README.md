@@ -37,6 +37,8 @@ With Blender installed, [check an animated skinned GLB](tools/blender_handoff/RE
 
 [Repair one animation key in a copy](tools/motion_physics/REPAIR.md). Test explicit alternatives against the sleeve, body balance and planted feet. Only the smallest passing edit is saved; if none pass, you get a report without a new scene.
 
+[Bound motion between probes](tools/motion_physics/RIGID_SWEEP.md) for two rigidly weighted regions. Add `--require-rigid-sweep` to reject a correction that looks clear at every sampled 1/64 frame but fails between them. Unsupported paths are not approved.
+
 ## Layout
 ```text
 engine/             Versioned runtime modules, tests, contracts

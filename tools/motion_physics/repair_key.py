@@ -12,10 +12,11 @@ import sys
 import tempfile
 
 if __package__:
-    from . import repair_policy as policy, run, run_surface
+    from . import repair_policy as policy, repair_sweep, run, run_surface
     from .blender_surface import digest
 else:
     import repair_policy as policy
+    import repair_sweep
     import run
     import run_surface
     from blender_surface import digest
@@ -193,6 +194,16 @@ def supplements_pass(results, groups):
     return len(results) == len(groups) > 0 and all(row["status"] == "PASS" for row in results)
 
 
+def check_rigid(exe, blend, controls, receipt, hashes, measurement, spec):
+    """A separate fresh Blender process, always bound to this exact edited copy."""
+    blender(exe, "blender_rigid_sweep.py", "--blend", blend, *controls, "--report", receipt)
+    result, _ = run.read_input(receipt)
+    require(digest(blend) == hashes["blend_sha256"], "candidate changed during rigid sweep")
+    repair_sweep.check_receipt(result, hashes, measurement.surface,
+                               measurement.source["first"], measurement.source["last"], spec)
+    return result
+
+
 def publish(report, out, data, winner, winner_hash):
     """Link complete files exclusively; the JSON receipt is the last commit marker."""
     with tempfile.TemporaryDirectory(prefix="ark-receipt-", dir=report.parent) as folder:
@@ -242,7 +253,10 @@ def search(args, root):
         "status": "FAIL", "reason": "no_passing_candidate", "candidates": [],
         "selected_index": None, "output_sha256": None, "rechecked": False,
     }
-    winner = winning_measurement = winning_extra = None
+    if args.require_rigid_sweep:
+        report.update(schema="ark.motion-repair.rigid.v1", scope=SCOPE + " " + repair_sweep.RIGID_SCOPE)
+        report["coverage"]["rigid_sweep_required"] = True
+    winner = winning_measurement = winning_extra = winning_sweep = None
     if not eligible:
         report.update(status="NOT_APPLICABLE", reason="baseline_requires_clear_proxy_and_known_surface_crossing")
     else:
@@ -265,10 +279,20 @@ def search(args, root):
                 baseline_sha256=base.source["clip_sha256"], **bound, **checks)
             extra = check_supplements(args.blender, candidate, current.surface, groups) if primary_passed else []
             passed = primary_passed and supplements_pass(extra, groups)
-            report["candidates"].append({**choice, **current.evidence(), "worker": edit, "checks": checks,
-                                         "primary_passed": primary_passed, "supplements": extra, "passed": passed})
+            trial = {**choice, **current.evidence(), "worker": edit, "checks": checks,
+                     "primary_passed": primary_passed, "supplements": extra}
+            sweep = None
+            if args.require_rigid_sweep:
+                if passed:
+                    sweep = check_rigid(args.blender, candidate, controls, root / f"rigid-{idx}.json",
+                                        dict(bound, spec_sha256=spec_hash), current, spec)
+                    passed = sweep["status"] == "PASS"
+                    if sweep["status"] == "UNKNOWN" and winner is None:
+                        report.update(status="UNKNOWN", reason="rigid_sweep_inconclusive")
+                trial["rigid_sweep"] = sweep  # null: an earlier gate already failed
+            report["candidates"].append(dict(trial, passed=passed))
             if passed and winner is None:  # sorted by raw stored difference, then original index
-                winner, winning_measurement, winning_extra = candidate, current, extra
+                winner, winning_measurement, winning_extra, winning_sweep = candidate, current, extra, sweep
                 report.update(status="PASS", reason="minimum_passing_change",
                               selected_index=idx, output_sha256=candidate_hash)
             else:
@@ -284,6 +308,12 @@ def search(args, root):
         rechecked_extra = check_supplements(args.blender, winner, verified.surface, groups)
         require(verified == winning_measurement and rechecked_extra == winning_extra
                 and supplements_pass(rechecked_extra, groups), "selected measurements changed on independent replay")
+        if args.require_rigid_sweep:
+            rechecked = check_rigid(args.blender, winner, controls, root / "rigid-replay.json",
+                                    dict(hashes, blend_sha256=report["output_sha256"], spec_sha256=spec_hash),
+                                    verified, spec)
+            require(rechecked["status"] == "PASS" and encode(rechecked) == encode(winning_sweep),
+                    "rigid sweep changed on independent replay")
         report["rechecked"] = True
     for path, expected in ((args.spec, spec_hash), (args.blend, original),
                            (args.motion_profile, motion_hash), (args.surface_profile, skin_hash)):
@@ -296,6 +326,8 @@ def main(argv=None):
     for flag in ("--blend", "--motion-profile", "--surface-profile", "--spec", "--report", "--out"):
         parser.add_argument(flag, type=lambda name: Path(name).absolute(), required=True)
     parser.add_argument("--blender", default=os.environ.get("ARK_BLENDER_EXE") or "blender")
+    parser.add_argument("--require-rigid-sweep", action="store_true",
+                        help="also require a between-probe bound for two supported rigid skin regions")
     args = parser.parse_args(argv)
     try:
         require(args.blend.suffix.lower() == ".blend" and args.blend.is_file() and not args.blend.is_symlink(),
@@ -315,9 +347,13 @@ def main(argv=None):
     summary = {k: report[k] for k in ("status", "reason", "selected_index", "output_sha256", "scope")}
     summary["baseline_crossings"] = sum(s["surface"]["status"] == "FAIL"
                                         for s in report["baseline"]["surface"]["samples"])
+    if args.require_rigid_sweep:
+        summary["rigid_sweep_required"] = True
     if report["selected_index"] is not None:
         selected = next(c for c in report["candidates"] if c["index"] == report["selected_index"])
         summary.update(value=selected["value"], min_margin_m=selected["proxy"]["support"]["min_margin_m"])
+        if args.require_rigid_sweep:
+            summary["rigid_min_margin_m"] = selected["rigid_sweep"]["min_margin_m"]
     print(json.dumps({**summary, "report_sha256": hashlib.sha256(data).hexdigest()}))
     return 0 if report["status"] == "PASS" else 1
 

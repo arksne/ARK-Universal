@@ -13,13 +13,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from blender_surface_fixture import make_case
 
 
-def generate(out, linear_extrapolation=False, locked_cuff=False):
+def generate(out, linear_extrapolation=False, locked_cuff=False, preserve_volume=False, spike=False):
     if not bpy.app.background or bpy.context.preferences.filepaths.use_scripts_auto_execute:
         raise ValueError("use background mode with autoexec disabled")
     if out.suffix.lower() != ".blend" or out.exists() or out.is_symlink():
         raise ValueError("expected a new .blend file")
     with tempfile.TemporaryDirectory(dir=out.parent) as folder:
         make_case(Path(folder) / "wide.blend", "wide")
+        if preserve_volume:
+            bpy.data.objects["Suit"].modifiers["Skin"].use_deform_preserve_volume = True
         rig = bpy.data.objects["Balance Rig"]
         if locked_cuff:
             bpy.context.view_layer.objects.active = rig
@@ -35,6 +37,18 @@ def generate(out, linear_extrapolation=False, locked_cuff=False):
                 raise ValueError("cannot add the translation track")
         curves = rig.animation_data.action.fcurves
         translation = curves.find(bone.path_from_id("location"), index=0)
+        knots = []
+        if spike:
+            # Three subframe twist keys: quick excursion between neighbouring
+            # 1/64 probes. The X location keys remain on the ordinary grid.
+            twist = curves.find(bone.path_from_id("rotation_euler"), index=1)
+            knots = [(10 + i/256, math.pi/2 if i == 14 else twist.evaluate(10 + i/256))
+                     for i in (11, 14, 17)]
+            twist.keyframe_points.add(len(knots))
+            for point, co in zip(twist.keyframe_points[-len(knots):], knots):
+                point.co = co
+                point.interpolation = "LINEAR"
+            twist.update()
         if linear_extrapolation:
             bpy.context.scene.frame_start, bpy.context.scene.frame_end = 9, 13
             translation.extrapolation = "LINEAR"
@@ -58,9 +72,10 @@ def generate(out, linear_extrapolation=False, locked_cuff=False):
             raise ValueError("expected only translation and twist")
         for curve in curves:
             middle = expected.pop((curve.data_path, curve.array_index))
-            if len(curve.keyframe_points) != 3 or any(
+            points = [(10, 0.), *(knots if middle else []), (11, middle), (12, 0.)]
+            if len(curve.keyframe_points) != len(points) or any(
                 point.interpolation != "LINEAR" or point.co.x != frame or abs(point.co.y - value) > 1e-6
-                for point, frame, value in zip(curve.keyframe_points, (10, 11, 12), (0., middle, 0.))
+                for point, (frame, value) in zip(curve.keyframe_points, points)
             ):
                 raise ValueError("unexpected saved control keys")
         os.link(saved, out)  # Exclusive even if the destination is created during verification.
@@ -71,5 +86,7 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--linear-extrapolation", action="store_true", help="unsafe extrapolation control")
     parser.add_argument("--locked-cuff", action="store_true", help="coaxial child bone lock control")
+    parser.add_argument("--preserve-volume", action="store_true", help="unsupported rigid sweep control")
+    parser.add_argument("--spike", action="store_true", help="brief unsynchronized twist between probes")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
-    generate(args.out.absolute(), args.linear_extrapolation, args.locked_cuff)
+    generate(args.out.absolute(), args.linear_extrapolation, args.locked_cuff, args.preserve_volume, args.spike)
