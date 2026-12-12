@@ -258,6 +258,45 @@ class RouteFixtures(unittest.TestCase):
   manifest={'pass':True,'source_sha256':source_sha,'views':records}
   args=dict(asset=asset.name,render_manifest='manifest.json',views=views,required=['front','side'],holdout=['side'])
   return args,manifest
+ def test_render_mask_alpha_depth_and_thresholds(self):
+  sha=lambda path:hashlib.sha256(path.read_bytes()).hexdigest()
+  for dtype,scale in [(np.uint8,1),(np.uint16,257)]:
+   for threshold in [127,200,200.5]:
+    with self.subTest(dtype=dtype,threshold=threshold):
+     rgba=np.zeros((16,16,4),dtype)
+     rgba[3:13,3:13,3]=100*scale;rgba[4:12,4:12,3]=255*scale
+     # Last alpha in the excluded bin and first alpha in the included bin.
+     first=(int(threshold)+1)*(256 if dtype==np.uint16 else 1)
+     rgba[4,3:5,3]=[first-1,first]
+     source=self.root/'render.png';out=self.root/f'mask-{self.seq}.png'
+     self.assertTrue(cv2.imwrite(str(source),rgba));before=sha(source)
+     args=dict(source=source.name,mask_output=out.name)
+     if threshold!=127:args['alpha_threshold']=threshold
+     result=self.run_op('render_mask',args)
+     self.assertEqual(result['coverage'],.25)
+     self.assertEqual(result['source_sha256'],before);self.assertEqual(sha(source),before)
+     self.assertEqual(result['mask'],dict(file=out.name,sha256=sha(out)))
+     actual=cv2.imread(str(out),cv2.IMREAD_UNCHANGED)
+     expected=np.zeros((16,16),np.uint8);expected[4:12,4:12]=255
+     self.assertEqual(actual.dtype,np.uint8);np.testing.assert_array_equal(actual,expected)
+ def test_render_fidelity_alpha_depth_and_faint_halo(self):
+  sha=lambda path:hashlib.sha256(path.read_bytes()).hexdigest()
+  args,manifest=self.render_fidelity_fixture()
+  side=manifest['views'][1];render=self.root/side['file'];ref=self.root/args['views'][1]['reference']
+  for dtype,scale in [(np.uint8,1),(np.uint16,257)]:
+   rgba=np.zeros((16,16,4),dtype)
+   rgba[3:13,3:13,3]=100*scale;rgba[4:12,4:12,3]=255*scale
+   self.assertTrue(cv2.imwrite(str(render),rgba));side['sha256']=sha(render)
+   (self.root/'manifest.json').write_text(json.dumps(manifest),encoding='utf-8')
+   for match,start in [(True,4),(False,3)]:
+    with self.subTest(dtype=dtype,match=match):
+     mask=np.zeros((16,16),np.uint8);mask[start:16-start,start:16-start]=255
+     self.assertTrue(cv2.imwrite(str(ref),mask))
+     front,held=self.run_op('render_fidelity',args,match)['views']
+     self.assertTrue(front['pass']);self.assertTrue(held['holdout']);self.assertIs(held['pass'],match)
+     self.assertEqual((held['render_sha256'],held['reference_sha256']),(sha(render),sha(ref)))
+     self.assertEqual((held['iou'],held['missing_pixels'],held['extra_pixels']),(1.,0,0) if match else (.64,36,0))
+     if match:self.assertEqual(held['edge_p95_px'],0.)
  def test_render_fidelity_unique_views(self):
   args,manifest=self.render_fidelity_fixture()
   (self.root/'manifest.json').write_text(json.dumps(manifest),encoding='utf-8')
