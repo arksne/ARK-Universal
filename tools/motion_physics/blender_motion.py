@@ -6,12 +6,14 @@ import math
 from pathlib import Path
 import sys
 
-import bpy
-from mathutils import Vector
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from run import MAX_BYTES, analyze, read_input
+if __package__:
+    from .run import MAX_BYTES, analyze, read_input
+else:
+    from run import MAX_BYTES, analyze, read_input
 
 
 FIELDS = {"schema", "armature", "first", "last", "interpolation", "mass_segments", "contacts", "support_options",
@@ -69,6 +71,9 @@ def validate_spec(spec):
 
 
 def sample(scene, rig, names, contacts, frame):
+    import bpy
+    from mathutils import Vector
+
     scene.frame_set(math.floor(frame), subframe=frame % 1)
     evaluated = rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
     world, pose = evaluated.matrix_world, evaluated.pose.bones
@@ -103,6 +108,8 @@ def chord_error(left, mid, right):
 
 
 def extract(blend, spec_path, out):
+    import bpy
+
     if not bpy.app.background or bpy.context.preferences.filepaths.use_scripts_auto_execute:
         raise ValueError("use factory-startup background mode with autoexec disabled")
     if blend.suffix.lower() != ".blend" or blend.is_symlink() or not blend.is_file() or out.exists():

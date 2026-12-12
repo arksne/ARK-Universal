@@ -41,9 +41,9 @@ def _sqrt(q, up):
     return Fraction(root + int(up and root*root*d < scaled), 1 << shift)
 
 
-def _point(p):
+def _point(p, bound=100):
     require(type(p) in (list, tuple) and len(p) == 3, "invalid support point")
-    return tuple(Fraction(support._number(x, "coordinate", -100, 100)) for x in p)
+    return tuple(Fraction(support._number(x, "coordinate", -bound, bound)) for x in p)
 
 
 def _dist2(a, b):
@@ -80,10 +80,30 @@ def _margin2(p, poly):
     return -min(distance2(*side) for side in sides)
 
 
+def standalone_window(cuts):
+    """The same dyadic lattice, without the three-to-four-frame repair restriction."""
+    return (type(cuts) is list and 2 <= len(cuts) <= 64
+            and all(type(t) in (int, float) and abs(t) <= 1024 and t * 256 % 1 == 0 for t in cuts)
+            and cuts[0] % 1 == cuts[-1] % 1 == 0
+            and all(a < b for a, b in zip(cuts, cuts[1:]))
+            and set(range(int(cuts[0]), int(cuts[-1])+1)) <= set(cuts))
+
+
 class _Profile:
-    def __init__(self, cuts, segments, contacts, options):
-        require(keyed_sweep.can_bound(cuts) and type(segments) is list and len(segments) <= 128,
+    def __init__(self, cuts, segments, contacts, options, *, standalone=False, native=False):
+        # The longer native-only timeline can measure violations but cannot
+        # certify an interval. Never enable it in assess or repair.
+        require(type(standalone) is type(native) is bool and not (standalone and native),
+                "invalid support domain")
+        if native:
+            valid = (type(cuts) is list and 2 <= len(cuts) <= 600
+                     and all(type(t) is int and abs(t) <= 1e6 for t in cuts)
+                     and cuts == list(range(cuts[0], cuts[0]+len(cuts))))
+        else:
+            valid = standalone_window(cuts) if standalone else keyed_sweep.can_bound(cuts)
+        require(valid and type(segments) is list and len(segments) <= 128,
                 "expected the keyed support domain")
+        self.coordinate_bound = 1e4 if native else 100
         support._profile(segments)  # validate, but do not round the mass ratios
         total = sum(Fraction(s["kg"]) for s in segments)
         self.mass = {s["bone"]: (Fraction(s["kg"])/total, Fraction(s.get("fraction", .5)))
@@ -101,8 +121,9 @@ class _Profile:
                     "invalid contact")
             support._name(c["bone"])
             markers = c["markers_local_m"]
-            require(type(markers) is list and 1 <= len(markers) <= 128
-                    and all(abs(x) <= 10 for p in markers for x in _point(p)), "invalid marker")
+            require(type(markers) is list and 1 <= len(markers) <= 128, "invalid marker count")
+            for marker in markers:
+                _point(marker, 1e4 if native else 10)
             self.plants[c["id"], c["start"]] = c
         self.anchors, self.hulls = {}, {}
         for i in range(len(schedule)):
@@ -131,7 +152,7 @@ class _Profile:
         for name, (weight, f) in self.mass.items():
             bone = row["bones"][name]
             require(type(bone) is dict and bone.keys() == {"head", "tail"}, "invalid bone")
-            head, tail = _point(bone["head"]), _point(bone["tail"])
+            head, tail = (_point(bone[k], self.coordinate_bound) for k in ("head", "tail"))
             points.extend((head, tail))
             for i in range(3):
                 com[i] += weight*(head[i] + f*(tail[i]-head[i]))
@@ -139,14 +160,14 @@ class _Profile:
             group = row["contacts"][k[0]]
             require(type(group) is list and len(group) == len(self.plants[k]["markers_local_m"]),
                     "marker count changed")
-            markers[k] = tuple(_point(p) for p in group)
+            markers[k] = tuple(_point(p, self.coordinate_bound) for p in group)
             points.extend(markers[k])
         return com, markers, points
 
     def drift2(self, active, markers):
         return [_dist2(p, q) for k in active for p, q in zip(self.anchors[k], markers[k])]
 
-    def witness(self, row, active, com, markers):
+    def witness(self, row, active, com, markers, *, all_samples=False):
         # Compare the exact squared quantities, not the display values.
         issues, margin = [], None
         hull = self.hull(active)
@@ -158,7 +179,7 @@ class _Profile:
         drift = max(self.drift2(active, markers), default=Fraction(0))
         if drift > self.limit**2:
             issues.append("contact_drift")
-        if issues:
+        if issues or all_samples:
             return dict(frame=row["frame"], active_contacts=[k[0] for k in active],
                         com_m=list(map(float, com)), margin_m=margin, max_drift_m=float(_sqrt(drift, False)),
                         issues=issues, observed=row)
@@ -212,7 +233,7 @@ def _radii(profile, tracks, count):
 
 
 def assess(cuts, mass_segments, contacts, options, tracks, probe, *,
-           reserve_m=2e-5, max_probes=1025, max_depth=12):
+           reserve_m=2e-5, max_probes=1025, max_depth=12, standalone=False):
     """Probe(t) returns (ideal, native) rows shaped like blender_motion.sample.
 
     PASS leaves are [a,b,active_ids,lower_margin_m,upper_drift_m]. Native
@@ -237,7 +258,7 @@ def assess(cuts, mass_segments, contacts, options, tracks, probe, *,
         require(callable(probe) and type(reserve_m) in (int, float) and 0 < reserve_m <= 1
                 and type(max_probes) is int and 2 <= max_probes <= 1025
                 and type(max_depth) is int and 0 <= max_depth <= 12, "invalid support bounds")
-        profile = _Profile(cuts, mass_segments, contacts, options)
+        profile = _Profile(cuts, mass_segments, contacts, options, standalone=standalone)
         masses, radii = _radii(profile, tracks, len(cuts))
         reserve, intervals = Fraction(reserve_m), len(cuts)-1
     except (ValueError, TypeError, KeyError, ArithmeticError):

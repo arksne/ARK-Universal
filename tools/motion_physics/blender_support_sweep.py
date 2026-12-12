@@ -1,6 +1,5 @@
 """Bound static support on the unwrapped rigid tracks of one saved Blender take."""
 import argparse
-from dataclasses import dataclass
 from pathlib import Path
 import sys
 
@@ -11,35 +10,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import keyed_sweep
 from blender_motion import digest, sample, validate_spec as validate_motion
 from blender_repair import _curves, _new, _scene
-from blender_rigid_sweep import RESERVE, _rotation, _tracks, _transform, _translation
+from blender_rigid_sweep import RESERVE, _tracks, _translation
 from repair_key import encode, publish, require
 from repair_policy import validate_profiles, validate_spec
 from repair_support import SUPPORT_SCOPE
+from rigid_motion import _Root, _transform, predict
 from run import read_input
 from support_sweep import assess
-
-
-@dataclass
-class _Root:
-    basis: tuple
-    centres: list
-    axis: int
-    angles: list
-    length: float
-
-    def pose(self, progress):
-        i = min(int(progress), len(self.angles) - 2)
-        u = progress - i
-        head = [(1-u)*a + u*b for a, b in zip(self.centres[i], self.centres[i+1])]
-        c, s = _rotation(self.angles[i], self.angles[i+1], u)
-        j, k = (self.axis + 1) % 3, (self.axis + 2) % 3
-
-        def world(point):
-            rotated = list(point)
-            rotated[j], rotated[k] = c*point[j] - s*point[k], s*point[j] + c*point[k]
-            return [a + b for a, b in zip(head, _transform(self.basis, rotated))]
-
-        return world
 
 
 def _root(rig, name, cuts):
@@ -79,14 +56,7 @@ def _audit(scene, rig, motion, cuts):
         require(not bpy.app.autoexec_fail and graph.scene_eval.frame_current_final == frame,
                 "native support probe failed or changed time")
         progress = keyed_sweep.progress(cuts, frame)
-        world = {name: root.pose(progress) for name, root in roots.items()}
-        # Head and tail are on local +Y. Do not round ideal marker offsets
-        # through mathutils.Vector or use the sampled pose as the interpolant.
-        bones = {name: {"head": world[name]((0, 0, 0)), "tail": world[name]((0, roots[name].length, 0))}
-                 for name in names}
-        active = {item["id"]: [world[item["bone"]](p) for p in item["markers_local_m"]]
-                  for item in contacts if item["start"] <= frame <= item["end"]}
-        return dict(frame=frame, bones=bones, contacts=active), native
+        return predict(roots, names, contacts, frame, progress), native
 
     result = assess(cuts, masses, contacts, motion["support_options"], tracks, probe,
                     reserve_m=RESERVE, max_probes=1025, max_depth=12)

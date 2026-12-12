@@ -33,6 +33,8 @@ With Blender installed, [check an animated skinned GLB](tools/blender_handoff/RE
 
 [Check weight transfer and body clearance](tools/motion_physics/README.md) from measured bone tracks. The Python CLI flags a sliding foot, an off-balance pose or an arm crossing the torso between frames. It compares an edited take against locked samples without editing your rig.
 
+[Audit a saved armature without editing it](tools/motion_physics/SUPPORT_AUDIT.md). See when a load leaves too little support or a planted marker slips, even without a mesh. The new read-only command reopens the take and verifies the measured poses. It separates sample findings from bounds across a supported rigid-root motion.
+
 [Check the deformed surface in Blender](tools/motion_physics/SURFACE.md) when a twist leaves the bones in place but a sleeve clips through the chest. Inspect the intersecting faces at selected subframes, including two separate regions of one mesh.
 
 [Repair one animation key in a copy](tools/motion_physics/REPAIR.md). Test explicit alternatives against the sleeve, body balance and planted feet. Only the smallest passing edit is saved; if none pass, you get a report without a new scene.

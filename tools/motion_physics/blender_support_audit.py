@@ -1,0 +1,189 @@
+"""Collect native Blender support observations. Never edit an action or save the scene.
+
+First pass discovers all knots and measures the fixed and adaptive probes.
+Replay takes just the observation times; neither pass returns a verdict.
+"""
+import argparse
+import math
+from pathlib import Path
+import sys
+
+import bpy
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from blender_motion import digest, sample
+from blender_repair import _new
+from blender_support_sweep import _root
+from repair_key import publish, require
+from run import read_input
+from support_audit import MAX_TIMES, encode, exact_time, schedule, sweep, validate_motion
+
+
+def _open(blend, motion, contributors):
+    require(bpy.ops.wm.open_mainfile(filepath=str(blend), load_ui=False, use_scripts=False) == {"FINISHED"},
+            "could not reopen saved scene")
+    require(Path(bpy.data.filepath).samefile(blend), "unexpected Blender input file")
+    scene = bpy.context.scene
+    render = scene.render
+    require(not bpy.app.autoexec_fail and not bpy.data.libraries and not bpy.utils.blend_paths()
+            and len(bpy.data.scenes) == 1 and scene.unit_settings.system == "METRIC"
+            and scene.unit_settings.scale_length == 1 and render.fps_base == 1 and 1 <= render.fps <= 1000
+            and render.frame_map_new == render.frame_map_old
+            and scene.frame_start <= motion["first"] < motion["last"] <= scene.frame_end,
+            "expected one self-contained Metric scene at integer FPS, unmapped time and in-range frames")
+    require(scene.use_gravity and not scene.gravity.x and not scene.gravity.y and scene.gravity.z < 0,
+            "expected negative Z gravity")
+    rig = bpy.context.view_layer.objects.get(motion["armature"])
+    require(rig and rig.type == "ARMATURE" and rig.mode == "OBJECT" and rig.visible_get()
+            and rig.data.pose_position == "POSE" and 1 <= len(rig.pose.bones) <= 512
+            and all(name in rig.pose.bones for name in contributors),
+            "expected a visible armature (Object Mode, Pose Position) with all profiled bones")
+    # A timeline of just this action cannot describe other animated owners.
+    for block in bpy.data.user_map():
+        for node in (block, getattr(block, "node_tree", None)):
+            data = getattr(node, "animation_data", None)
+            if data:
+                require(not data.drivers and not data.nla_tracks and not data.use_tweak_mode
+                        and (node == rig or not data.action),
+                        "drivers, NLA and additional animated owners are unsupported")
+    action = rig.animation_data.action if rig.animation_data else None
+    require(not action or not hasattr(action, "layers"), "expected legacy Blender action channels")
+    return scene, rig, action
+
+
+def _channels(action, first, last):
+    """Read every in-window knot, not just those on mass and contact bones."""
+    if not action:
+        return []
+    require(len(action.fcurves) <= 1536, "too many action channels")
+    channels, seen, count = [], set(), 0
+    for curve in action.fcurves:
+        path, index = curve.data_path, curve.array_index
+        keys = curve.keyframe_points
+        count += len(keys)
+        require((path, index) not in seen and path.strip() and len(path) <= 512 and 0 <= index < 4
+                and keys and not curve.sampled_points and count <= 32768,
+                "expected unique keyed action channels (32768 keys maximum)")
+        seen.add((path, index))
+        previous, times = -math.inf, []
+        for point in keys:
+            t, value = point.co
+            require(-1e6 <= t <= 1e6 and t > previous and math.isfinite(value),
+                    "expected increasing finite action keys")
+            previous = t
+            if first <= t <= last:
+                times.append(t)
+        if times:
+            channels.append([path, index, times])
+    return sorted(channels)
+
+
+def _roots(scene, rig, action, contributors, contacts, cuts):
+    """Narrower than the native diagnostic path. Edit locks do not mute evaluation."""
+    require(bpy.app.version_string == "4.3.2", "expected Blender 4.3.2 for the support model")
+    ad = rig.animation_data
+    require(action and action.fcurves and action.users == 1 and len(bpy.data.actions) == 1
+            and not action.use_cyclic and ad.action_influence == 1 and ad.action_blend_type == "REPLACE",
+            "expected one unshared, non-cyclic action")
+    require(all(abs(x) <= 10 for c in contacts for p in c["markers_local_m"] for x in p),
+            "support model requires local markers within +/-10 m")
+    require(all(not obj.constraints and not obj.rigid_body and not obj.is_instancer
+                and obj.instance_type == "NONE" for obj in scene.objects),
+            "unsupported object constraint, rigid body or instance")
+    for bone in rig.pose.bones:
+        for constraint in bone.constraints:
+            require(constraint.type == "STRETCH_TO" and constraint.target == rig and constraint.is_valid,
+                    "unsupported pose constraint")
+            target = rig.pose.bones.get(constraint.subtarget)
+            require(target and not target.constraints and not any(p.constraints for p in target.parent_recursive),
+                    "unresolved or chained pose constraint")
+    allowed = {bone.path_from_id(prop) for bone in rig.pose.bones
+               for prop in (("location", "rotation_euler") if bone.rotation_mode == "XYZ" else ("location",))}
+    for curve in action.fcurves:
+        require(curve.data_path in allowed and curve.array_index < 3 and not curve.mute
+                and curve.is_valid and not curve.modifiers and not (curve.group and curve.group.mute)
+                and all(p.interpolation == "LINEAR" for p in curve.keyframe_points),
+                "expected active LINEAR local channels without modifiers")
+    roots = {}
+    for name in sorted(contributors):
+        root = _root(rig, name, cuts)
+        roots[name] = dict(basis=[list(row) for row in root.basis], centres=root.centres,
+                           axis=root.axis, angles=root.angles, length=root.length)
+    return roots
+
+
+def _check_replay(times, fixed, roots):
+    require(type(times) is list and len(fixed) <= len(times) <= MAX_TIMES
+            and all(exact_time(t) and fixed[0] <= t <= fixed[-1] for t in times)
+            and all(a < b for a, b in zip(times, times[1:])) and set(fixed) <= set(times),
+            "expected complete, sorted native replay times")
+    extra = set(times) - set(fixed)
+    require(not extra or (roots and all(t * 4096 % 1 == 0 for t in extra)),
+            "unexpected extra native replay times")
+
+
+def run(blend, motion_profile, report, times=None):
+    require(bpy.app.background and not bpy.context.preferences.filepaths.use_scripts_auto_execute,
+            "use background mode with autoexec disabled")
+    require(blend.suffix.lower() == ".blend" and blend.is_file() and not blend.is_symlink(),
+            "expected a regular .blend file")
+    _new(report, ".json")
+    sources = {blend: digest(blend)}
+    motion, sources[motion_profile] = read_input(motion_profile)
+    validate_motion(motion)
+    first, last, contacts = motion["first"], motion["last"], motion["contacts"]
+    masses = sorted(item["bone"] for item in motion["mass_segments"])
+    contributors = set(masses) | {c["bone"] for c in contacts}
+    scene, rig, action = _open(blend, motion, contributors)
+    channels = _channels(action, first, last)
+    cuts, fixed, reason = schedule(motion, channels)
+    roots = None
+    if reason is None:
+        try:
+            roots = _roots(scene, rig, action, contributors, contacts, cuts)
+        except ValueError as exc:
+            reason = str(exc)
+
+    measured = {}
+
+    def sample_at(t):
+        if t not in measured:
+            row = sample(scene, rig, masses, contacts, t)
+            graph = bpy.context.evaluated_depsgraph_get()
+            posed = rig.evaluated_get(graph)
+            require(not bpy.app.autoexec_fail and graph.scene_eval.frame_current_final == t
+                    and posed.is_evaluated and posed.original == rig,
+                    "native support probe failed or changed time")
+            measured[t] = row
+        return measured[t]
+
+    adaptive = []
+    if times is not None:
+        requested, sources[times] = read_input(times)
+        _check_replay(requested, fixed, roots)
+    else:
+        if roots is not None:
+            _, adaptive = sweep(motion, roots, cuts, sample_at)
+        requested = sorted(set(fixed).union(adaptive))
+    frames = [sample_at(t) for t in requested]
+    require(set(measured) == set(requested), "unexpected native probes")
+    receipt = dict(schema="ark.support-native.v1", blend_sha256=sources[blend],
+                   motion_profile_sha256=sources[motion_profile], blender=bpy.app.version_string,
+                   scene=scene.name, armature=rig.name, action=action.name if action else None,
+                   fps=scene.render.fps, gravity_m_s2=list(scene.gravity), first=first, last=last,
+                   channels=channels, cuts=cuts, model_reason=reason, roots=roots,
+                   frames=frames, adaptive=adaptive)
+    data = encode(receipt)
+    require(all(p.is_file() and not p.is_symlink() and digest(p) == sha for p, sha in sources.items()),
+            "source changed during native support audit")
+    publish(report, None, data, None, None)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for flag in ("--blend", "--motion-profile", "--report"):
+        parser.add_argument(flag, type=Path, required=True)
+    parser.add_argument("--times", type=Path)
+    args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
+    run(**{key: path.absolute() for key, path in vars(args).items() if path is not None})
