@@ -90,7 +90,7 @@ def standalone_window(cuts):
 
 
 class _Profile:
-    def __init__(self, cuts, segments, contacts, options, *, standalone=False, native=False):
+    def __init__(self, cuts, segments, contacts, options, *, standalone=False, native=False, window=None):
         # The longer native-only timeline can measure violations but cannot
         # certify an interval. Never enable it in assess or repair.
         require(type(standalone) is type(native) is bool and not (standalone and native),
@@ -114,7 +114,14 @@ class _Profile:
         self.limit = Fraction(support._number(options.get("max_drift_m", .005), "drift"))
         require(type(contacts) is list and len(contacts) <= 600, "invalid contact list")
         windows = [{k: c[k] for k in ("id", "start", "end")} for c in contacts]
-        schedule = support._windows(int(cuts[0]), int(cuts[-1]-cuts[0])+1, windows)
+        first, last = int(cuts[0]), int(cuts[-1])
+        if window is not None:
+            lo, hi = window.source
+            require((standalone or native) and window.bounds == (first, last)
+                    and type(lo) is type(hi) is int and lo <= first < last <= hi and hi-lo < 600,
+                    "invalid profile range for support window")
+            first, last = lo, hi
+        schedule = support._windows(first, last-first+1, windows)
         self.plants = {}
         for c in contacts:
             require(type(c) is dict and c.keys() == {"id", "start", "end", "bone", "markers_local_m"},
@@ -127,8 +134,10 @@ class _Profile:
             self.plants[c["id"], c["start"]] = c
         self.anchors, self.hulls = {}, {}
         for i in range(len(schedule)):
-            require(sum(len(self.plants[k]["markers_local_m"]) for k in self.active(cuts[0]+i)) <= 128,
+            require(sum(len(self.plants[k]["markers_local_m"]) for k in self.active(first+i)) <= 128,
                     "too many active markers")
+        if window is not None:
+            window.seed(self)
 
     def active(self, a, b=None):
         # The closed interval's endpoints may see *additional* contacts.
@@ -259,7 +268,7 @@ def assess(cuts, mass_segments, contacts, options, tracks, probe, *,
 
 
 def _assess(cuts, mass_segments, contacts, options, bind, probe, *,
-            reserve_m, max_probes, max_depth, standalone, phase_bounds=None):
+            reserve_m, max_probes, max_depth, standalone, phase_bounds=None, window=None):
     """Common interval proof. Bind trusted model code, never reported error estimates.
 
     The internal models enclose the second derivative on each complete cut.
@@ -283,7 +292,7 @@ def _assess(cuts, mass_segments, contacts, options, bind, probe, *,
         require(callable(probe) and type(reserve_m) in (int, float) and 0 < reserve_m <= 1
                 and type(max_probes) is int and 2 <= max_probes <= 1025
                 and type(max_depth) is int and 0 <= max_depth <= 12, "invalid support bounds")
-        profile = _Profile(cuts, mass_segments, contacts, options, standalone=standalone)
+        profile = _Profile(cuts, mass_segments, contacts, options, standalone=standalone, window=window)
         error_bounds = bind(profile)
         reserve, intervals = Fraction(reserve_m), len(cuts)-1
         if phase_bounds is not None:

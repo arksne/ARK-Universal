@@ -17,33 +17,43 @@ else:
     from run_surface import require
 
 
-def _labels(motion, rows, cuts, adaptive, fps, near_key_times=None):
+def _labels(motion, rows, cuts, adaptive, fps, near_key_times=None, *, window=None):
     """Check the supplied labels. The caller binds cuts to the actual action."""
     require(type(motion) is dict and {"first", "last", "mass_segments", "contacts",
                                       "support_options"} <= motion.keys(), "missing support profile")
     first, last = motion["first"], motion["last"]
     require(type(first) is type(last) is int and -1_000_000 <= first < last <= 1_000_000
             and last-first < 600 and type(fps) is int and 1 <= fps <= 1000, "invalid support window")
-    require(type(rows) is list and 2 <= len(rows) <= support_audit.MAX_TIMES
+    earlier = len(window.starts) if window is not None else 0
+    require(type(rows) is list and 2 <= len(rows) <= support_audit.MAX_TIMES-earlier
             and all(type(row) is dict for row in rows)
             and type(cuts) is list and 2 <= len(cuts) <= 32768+600
             and type(adaptive) is list and len(adaptive) <= 1025, "invalid support sample count")
     near = [] if near_key_times is None else near_key_times
-    require(type(near) is list and len(near) % 2 == 0 and len(near) <= 124
-            and len(adaptive)+len(near) <= 1025, "invalid near-key probe count")
+    require(type(near) is list and len(near) <= (124 if window is None else 126)
+            and len(adaptive)+len(near)+earlier <= 1025, "invalid near-key probe count")
     times = [row.get("frame") for row in rows]
     for seq in (cuts, times, adaptive, near):
         require(all(keyed_sweep._exact(t) and first <= t <= last for t in seq)
                 and all(a < b for a, b in zip(seq, seq[1:])), "invalid support times")
     integers, keys = list(range(first, last+1)), set(cuts)
     require(set(integers) <= keys, "missing integer cut")
-    _, fixed, reason = support_audit.native_grid(cuts, integers)
+    _, fixed, reason = support_audit.native_grid(cuts, integers, window=window)
     require(not adaptive or (reason is None and all(t*4096 % 1 == 0 for t in adaptive)),
             "invalid adaptive support probes")
-    # The independent verifier binds this subset to actual contributor
-    # channels. Only complete, exact, two-sided pairs get these labels.
-    labels = {}
-    for left, right in zip(near[::2], near[1::2]):
+    # The independent verifier binds these probes to contributor keys.
+    # Only the new query edges may have a single inward observation.
+    labels, pairs = {}, near
+    if window is not None:
+        if pairs and pairs[0] == first + 1/16384:
+            labels[pairs[0]] = "near_key_after"
+            pairs = pairs[1:]
+        if pairs and pairs[-1] == last - 1/16384:
+            labels[pairs[-1]] = "near_key_before"
+            pairs = pairs[:-1]
+    require(len(pairs) % 2 == 0 and (not labels or reason is None and all(
+        support_audit.exact_time(t) for t in labels)), "invalid near-key pairs")
+    for left, right in zip(pairs[::2], pairs[1::2]):
         knot = left + 1/16384
         require(reason is None and knot in keys and knot == right - 1/16384
                 and support_audit.exact_time(left) and support_audit.exact_time(right)
@@ -113,18 +123,20 @@ def _gaps(profile, integers):
     return gaps
 
 
-def summarize(motion, rows, cuts, adaptive, fps, *, near_key_times=None):
+def summarize(motion, rows, cuts, adaptive, fps, *, near_key_times=None, window=None):
     """Measure the requested native poses in time order; never return PASS.
 
     The upstream schedule/replay must establish that these are the requested
     scene evaluations. Missing support (including flight) or a reduced time
     grid is UNKNOWN unless a real measured violation takes precedence.
     """
-    integers, sources, integer_only, complete = _labels(motion, rows, cuts, adaptive, fps, near_key_times)
+    integers, sources, integer_only, complete = _labels(
+        motion, rows, cuts, adaptive, fps, near_key_times, window=window)
     contacts, mass = motion["contacts"], motion["mass_segments"]
     require(type(contacts) is list and len(contacts) <= 600 and all(
         type(c) is dict and {"id", "start", "end"} <= c.keys() for c in contacts), "invalid plants")
-    profile = support_sweep._Profile(integers, mass, contacts, motion["support_options"], native=True)
+    profile = support_sweep._Profile(integers, mass, contacts, motion["support_options"], native=True,
+                                     window=window)
     require(len(set(profile.mass) | {c["bone"] for c in contacts}) <= 128, "too many contributing bones")
 
     frames, plants = [], []
