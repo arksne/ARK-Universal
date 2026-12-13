@@ -140,14 +140,14 @@ def validate(raw, motion, cuts, channels=None):
     return model
 
 
-def _build(raw, motion, cuts, make_link):
+def _build(raw, motion, cuts, make_link, *, window=None):
     require(type(raw) is dict and 1 <= len(raw) <= 128
             and support_sweep.standalone_window(cuts)
             and type(motion["first"]) is type(motion["last"]) is int
             and (motion["first"], motion["last"]) == (cuts[0], cuts[-1]),
             "invalid chain domain")
     profile = support_sweep._Profile(cuts, motion["mass_segments"], motion["contacts"],
-                                     motion["support_options"], standalone=True)
+                                     motion["support_options"], standalone=True, window=window)
     names = set(profile.mass) | {p["bone"] for p in profile.plants.values()}
     links = {}
     fields = {"parent", "basis", "offset", "locations", "axis", "angles", "length"}

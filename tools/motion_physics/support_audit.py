@@ -65,7 +65,7 @@ def exact_time(t):
             and math.floor(t)+(t % 1) == t)
 
 
-def schedule(motion, channels):
+def schedule(motion, channels, *, window=None):
     """Return all cuts, mandatory native times and a possible model blocker.
 
     Longer clips and unsupported channels are still useful diagnostics.
@@ -74,6 +74,9 @@ def schedule(motion, channels):
     """
     first, last = motion["first"], motion["last"]
     integers = list(range(first, last+1))
+    # Window receipts retain all source times, even on curves bracketing
+    # the entire query. Only in-window keys are native observation cuts.
+    low, high = (first, last) if window is None else (-1_000_000, 1_000_000)
     knots = set(integers)
     require(type(channels) is list and len(channels) <= 1536, "unexpected action schedule")
     previous, count = None, 0
@@ -85,20 +88,21 @@ def schedule(motion, channels):
                 and (previous is None or previous < (name, index))
                 and type(times) is list and times, "noncanonical channel")
         count += len(times)
-        require(count <= 32768 and all(keyed_sweep._exact(t) and first <= t <= last for t in times)
+        require(count <= 32768 and all(keyed_sweep._exact(t) and low <= t <= high for t in times)
                 and all(a < b for a, b in zip(times, times[1:])), "invalid channel times")
         previous = name, index
-        knots.update(times)
-    return native_grid(sorted(knots), integers)
+        knots.update(t for t in times if first <= t <= last)
+    return native_grid(sorted(knots), integers, window=window)
 
 
-def native_grid(cuts, integers):
+def native_grid(cuts, integers, *, window=None):
     """Choose whole mandatory sets after validation of ordered cut labels."""
-    if len(cuts) > MAX_TIMES:
+    budget = MAX_TIMES - (len(window.starts) if window is not None else 0)
+    if len(cuts) > budget:
         return cuts, integers, "cut_budget"
     if not all(map(exact_time, cuts)):
         return cuts, integers, "time_precision"
-    if len(cuts)*2-1 > MAX_TIMES:
+    if len(cuts)*2-1 > budget:
         return cuts, cuts, "cut_budget"
     mids = [(a+b)/2 for a, b in zip(cuts, cuts[1:])]
     if not all(exact_time(t) and Fraction(t) == (Fraction(a)+Fraction(b))/2
@@ -230,11 +234,11 @@ def check_additional(motion, roots, cuts, rows, adaptive, result, *, rigid_chain
                lambda names, contacts, t: prediction(model, names, contacts, t, keyed_sweep.progress(cuts, t)))
 
 
-def check_rows(motion, cuts, rows, adaptive, result, predict_at):
+def check_rows(motion, cuts, rows, adaptive, result, predict_at, *, window=None):
     """Compare every additional observation, including off-grid snap diagnostics."""
     contacts = motion["contacts"]
     profile = support_sweep._Profile(cuts, motion["mass_segments"], contacts,
-                                     motion["support_options"], standalone=True)
+                                     motion["support_options"], standalone=True, window=window)
     known = set(adaptive)
     largest = Fraction(0)
     for row in rows:

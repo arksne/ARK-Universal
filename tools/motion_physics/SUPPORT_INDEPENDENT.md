@@ -60,7 +60,8 @@ on the 1/256-frame lattice within ±1024. No time remapping, NLA, drivers
 or other animated owners. For a model:
 
 - Each influencing FCurve must have its **actual first and last key**
-  at the window endpoints, LINEAR interpolation, constant extrapolation,
+  at the window endpoints (unless using [a selected interval](#inspect-part-of-a-longer-take)),
+  LINEAR interpolation, constant extrapolation,
   no modifiers or mutes. Even a contributing curve with all its keys
   outside the window is not treated as static. The worker also compares
   each original segment at its ends and quarters. Numerically unresolved
@@ -90,6 +91,63 @@ with `timeline.frames[].source` (`near_key_before` or `near_key_after`).
 At those probes only the scalars with that particular key are predicted
 to snap. Other scalars keep their own phase. Neither this prediction nor
 the modeled bounds supply a FAIL without a repeated native witness.
+
+## Inspect part of a longer take
+
+Add `--window FIRST LAST` **only** to `--independent-keys`. Leave the
+motion profile and saved action intact. For example, an animator checking
+the landing on frames 40–44 needs to know if a planted foot has **already**
+moved by frame 40. Changing its declared plant date to 40 would erase that
+evidence. Neither this query nor a full audit edits the scene.
+
+The following control generates trusted, original scenes. Use fresh paths.
+The second command intentionally exits **1**: it checks a sole planted
+at 20, with an 8 mm lift already present at 40 against a 5 mm limit.
+
+```powershell
+python -B tools/motion_physics/blender_support_window_smoke.py --out ../ark-window
+$d = "../ark-window/locked takes"
+python -B tools/motion_physics/run_support.py --independent-keys --window 40 44 --blend "$d/slip.blend" --motion-profile "$d/take.json" --report ../heel-check.json
+$r = Get-Content -Raw ../heel-check.json | ConvertFrom-Json
+$r.coverage.anchor_times
+$r.timeline.plants
+$r.witness
+$r.chains.Torso.locations[0]
+```
+
+- The two integers must be increasing and inside the profile, inclusive.
+  The profile must still validate in full. The query may equal its range:
+  an action can contain keys before or after the declared profile.
+- Only a plant intersecting the query participates. Both Blender processes
+  remeasure each earlier plant at its **original** start. That pose only
+  establishes anchors; it cannot fail the query for an unrelated earlier
+  violation. A separate replant after a gap has a new origin, even for
+  the same ID. Changing which plants are declared changes the hypothesis;
+  it is not an animation fix.
+- For this flag, original scalar keys must **cover** the window rather
+  than equal both edges. Two keys at 30 and 60 govern the motion at 40–44
+  even if there is no intermediate key. No inserted keys, flat extrapolation
+  or fitted endpoints. All influencing curve keys still need to be on the
+  1/256-frame lattice inside ±1024. A contributing curve that covers only
+  part of the query cannot earn a bound.
+- The same timing allowance applies to the actual scalar slopes. At an
+  edge that is itself a contributing key, only the inward 1/16384-frame
+  probe is used. Interior keys still get both probes. Only in-window
+  action keys and integer frames count toward 64 modeled cuts. The 1,088
+  observation limit includes earlier anchor dates and up to 126 near-key
+  probes. All other model, size and replay limits remain in force.
+
+Read the top-level verdict in `ark.support-audit-window.v1`. Only
+`first` through `last` are assessed, not the full `profile_range`.
+`channels` lists the original action times; `cuts`, `observations`
+and `timeline.frames` refer to the query, with `time_s` relative to
+its first frame. Earlier raw poses are separate in `anchor_rows`.
+`contacts` retains original dates for the selected plants. Each
+`ark.support-native-window.v1` receipt binds the profile and scene hashes.
+A gap, incomplete coverage or unsupported model cannot pass; a repeated
+observed violation still wins. A malformed request or inconsistent replay
+exits **2** without publishing a new report. This is not contact inference,
+dynamic balance, collision checking or a verdict on the rest of the action.
 
 ## Why the extra allowance stays fixed
 

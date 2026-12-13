@@ -63,15 +63,21 @@ class _Model:
     near_key_times: tuple
 
 
-def _scalar(raw, times, cuts, limit):
+def _scalar(raw, times, cuts, limit, *, window=None):
     def valid(x):
         return keyed_sweep._exact(x) and abs(x) <= limit
 
     if times is None:
         require(valid(raw), "invalid static scalar or missing source channel")
         return _Scalar((), (Fraction(raw),))
-    require(type(raw) is list and len(raw) == len(times) and times[0] == cuts[0]
-            and times[-1] == cuts[-1] and all(
+    if window is None:
+        covers = times[0] == cuts[0] and times[-1] == cuts[-1]
+    else:
+        # An outside knot nearer than the original lattice spacing could
+        # snap into an endpoint. Never treat such a knot as irrelevant.
+        covers = (times[0] <= cuts[0] and times[-1] >= cuts[-1]
+                  and all(abs(t) <= 1024 and t * 256 % 1 == 0 for t in times))
+    require(type(raw) is list and len(raw) == len(times) >= 2 and covers and all(
                 type(p) is list and len(p) == 2 and keyed_sweep._exact(p[0]) and p[0] == t and valid(p[1])
                 for p, t in zip(raw, times)), "expected original bounded binary32 pairs spanning the window")
     return _Scalar(tuple(times), tuple(Fraction(p[1]) for p in raw))
@@ -111,13 +117,14 @@ def _bounds(model, profile, i):
     return com, worst
 
 
-def validate(raw, motion, cuts, channels):
+def validate(raw, motion, cuts, channels, *, window=None):
     """Bind every scalar to the full action schedule before compiling the union."""
-    require(support_audit.schedule(motion, channels)[0] == cuts, "inconsistent independent cuts")
+    require(support_audit.schedule(motion, channels, window=window)[0] == cuts, "inconsistent independent cuts")
     knots = {(path, axis): times for path, axis, times in channels}
     require(all(path.startswith('pose.bones["') and path.endswith(('"].location', '"].rotation_euler'))
                 and axis < 3 for path, axis in knots), "unsupported model channel")
-    tracks, interior = {}, set()
+    tracks, contributing = {}, set()
+    scalar_for = partial(_scalar, window=window)
 
     def build(name, row, links, count):
         path = 'pose.bones["' + name.translate(support_audit._ESCAPE) + '"].'
@@ -126,34 +133,39 @@ def validate(raw, motion, cuts, channels):
         require(type(locations) is list and len(locations) == 3 and type(axis) is int
                 and (axes == [axis] or not axes and axis == 0 and row["angles"] == 0),
                 "expected three locations and at most one Euler channel")
-        xyz = tuple(_scalar(value, knots.get((path+"location", j)), cuts, LIMIT["location"])
+        xyz = tuple(scalar_for(value, knots.get((path+"location", j)), cuts, LIMIT["location"])
                     for j, value in enumerate(locations))
-        angle = _scalar(row["angles"], knots.get((path+"rotation_euler", axis)), cuts, 2*LIMIT["rotation_euler"])
+        angle = scalar_for(row["angles"], knots.get((path+"rotation_euler", axis)), cuts,
+                           2*LIMIT["rotation_euler"])
         tracks[name] = (*xyz, angle)
         for scalar in tracks[name]:
-            interior.update(scalar.times[1:-1])
+            contributing.update(scalar.times[1:-1] if window is None else scalar.times)
         return support_chains._rest(row, links, [tuple(s.at(t) for s in xyz) for t in cuts],
                                     [angle.at(t) for t in cuts])
 
-    model = support_chains._build(raw, motion, cuts, build)
-    times = tuple(t+d for t in sorted(interior) for d in (-STEP, STEP))
-    require(len(times) <= 124 and all(support_audit.exact_time(t) for t in times),
+    model = support_chains._build(raw, motion, cuts, build, window=window)
+    # The edges of a query may be genuine knots on only some scalars.
+    # Observe only the inward side there; never judge an outside pose.
+    times = tuple(t+d for t in sorted(contributing) for d in (-STEP, STEP)
+                  if cuts[0] < t+d < cuts[-1])
+    require(len(times) <= (124 if window is None else 126) and all(support_audit.exact_time(t) for t in times),
             "near-key time precision or budget")
     return _Model(model.cuts, model.links, MappingProxyType(tracks), times)
 
 
-def phase_bounds(model, motion):
+def phase_bounds(model, motion, *, window=None):
     # These depend on declared masses, plant windows and marker radii, not
     # just the take. Never reuse a previous load's allowance on the same rig.
     profile = support_sweep._Profile(list(model.cuts), motion["mass_segments"], motion["contacts"],
-                                     motion["support_options"], standalone=True)
+                                     motion["support_options"], standalone=True, window=window)
     return tuple(_bounds(model, profile, i) for i in range(len(model.cuts)-1))
 
 
-def options(model):
+def options(model, *, window=None):
     # Always leave room for up to 63 unvisited mandatory midpoints.
+    earlier = len(window.starts) if window is not None else 0
     return dict(support_audit.SWEEP_OPTIONS,
-                max_probes=support_audit.SWEEP_OPTIONS["max_probes"]-len(model.near_key_times))
+                max_probes=support_audit.SWEEP_OPTIONS["max_probes"]-len(model.near_key_times)-earlier)
 
 
 def predict(model, names, contacts, t):
@@ -174,7 +186,7 @@ def predict(model, names, contacts, t):
     return support_chains._world(model, names, contacts, t, poses)
 
 
-def sweep(motion, model, sample_at):
+def sweep(motion, model, sample_at, *, window=None):
     masses, contacts = motion["mass_segments"], motion["contacts"]
     names, times = [s["bone"] for s in masses], []
 
@@ -185,10 +197,10 @@ def sweep(motion, model, sample_at):
     def bind(profile):
         return partial(support_chains.errors, model, profile)
 
-    bounds = phase_bounds(model, motion)
+    bounds = phase_bounds(model, motion, window=window)
     result = support_sweep._assess(list(model.cuts), masses, contacts, motion["support_options"],
                                    bind, probe, standalone=True, phase_bounds=bounds,
-                                   **options(model))
+                                   window=window, **options(model, window=window))
     require(result["probes"] == len(times) > 0 and result["reason"] not in ("invalid_input", "invalid_sample"),
             "cannot reconstruct independent support sweep")
     result["phase_allowance_frames"] = float(PHASE)

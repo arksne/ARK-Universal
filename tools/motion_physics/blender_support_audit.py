@@ -18,6 +18,7 @@ from blender_rigid_sweep import _tracks, _translation
 from blender_support_sweep import _root
 from repair_key import publish, require
 from run import read_input
+import support_window
 from support_audit import MAX_TIMES, encode, exact_time, schedule, sweep, validate_motion
 
 
@@ -117,7 +118,7 @@ def _roots(rig, contributors, cuts):
     return roots
 
 
-def _independent_tracks(rig, pose, cuts):
+def _independent_tracks(rig, pose, cuts, *, window=None):
     """Preserve source scalar keys. Never treat a filtered-out FCurve as static."""
     locations = list(pose.location)
     axis, angles = None, 0.
@@ -134,8 +135,12 @@ def _independent_tracks(rig, pose, cuts):
         # Inspect ALL raw points, not _channels' diagnostic in-window subset.
         # _model_domain already requires unmuted LINEAR keys and no modifiers.
         pairs = [list(p.co) for p in curve.keyframe_points]
-        require(curve.extrapolation == "CONSTANT" and pairs[0][0] == cuts[0] and pairs[-1][0] == cuts[-1],
-                "expected constant extrapolation and exact first/last source keys on the support window")
+        if window is None:
+            require(curve.extrapolation == "CONSTANT" and pairs[0][0] == cuts[0] and pairs[-1][0] == cuts[-1],
+                    "expected constant extrapolation and exact first/last source keys on the support window")
+        else:
+            require(curve.extrapolation == "CONSTANT" and pairs[0][0] <= cuts[0] and pairs[-1][0] >= cuts[-1],
+                    "expected original scalar segments covering the requested interval")
         # The interpolation label alone cannot rule out integer/discrete flags.
         # Test each source segment, never a segment synthesized from the union.
         for (t, a), (end, b) in zip(pairs, pairs[1:]):
@@ -154,7 +159,7 @@ def _independent_tracks(rig, pose, cuts):
     return axis or 0, angles, locations
 
 
-def _chains(rig, contributors, motion, cuts, channels, *, independent_keys=False):
+def _chains(rig, contributors, motion, cuts, channels, *, independent_keys=False, window=None):
     """Read every influencing joint, not just the profiled bones."""
     import support_chains
 
@@ -182,7 +187,7 @@ def _chains(rig, contributors, motion, cuts, channels, *, independent_keys=False
                 and bone.parent == (parent.bone if parent else None) and 0 < bone.length <= 10,
                 "expected unconstrained rigid joints with full inheritance and no B-Bone handles")
         if independent_keys:
-            axis, angles, locations = _independent_tracks(rig, pose, cuts)
+            axis, angles, locations = _independent_tracks(rig, pose, cuts, window=window)
         else:
             axis, angles, locations = _tracks(rig, pose, cuts, keyed=True)
         if parent:
@@ -206,8 +211,8 @@ def _chains(rig, contributors, motion, cuts, channels, *, independent_keys=False
     return rows
 
 
-def _check_replay(times, fixed, model):
-    require(type(times) is list and len(fixed) <= len(times) <= MAX_TIMES
+def _check_replay(times, fixed, model, *, earlier=0):
+    require(type(times) is list and len(fixed) <= len(times) <= MAX_TIMES-earlier
             and all(exact_time(t) and fixed[0] <= t <= fixed[-1] for t in times)
             and all(a < b for a, b in zip(times, times[1:])) and set(fixed) <= set(times),
             "expected complete, sorted native replay times")
@@ -216,7 +221,7 @@ def _check_replay(times, fixed, model):
             "unexpected extra native replay times")
 
 
-def run(blend, motion_profile, report, times=None, *, rigid_chains=False, independent_keys=False):
+def run(blend, motion_profile, report, times=None, *, rigid_chains=False, independent_keys=False, window=None):
     require(type(rigid_chains) is type(independent_keys) is bool and not (rigid_chains and independent_keys),
             "choose one standalone support mode")
     require(bpy.app.background and not bpy.context.preferences.filepaths.use_scripts_auto_execute,
@@ -227,30 +232,15 @@ def run(blend, motion_profile, report, times=None, *, rigid_chains=False, indepe
     sources = {blend: digest(blend)}
     motion, sources[motion_profile] = read_input(motion_profile)
     validate_motion(motion)
-    first, last, contacts = motion["first"], motion["last"], motion["contacts"]
     masses = sorted(item["bone"] for item in motion["mass_segments"])
+    all_bones = set(masses) | {c["bone"] for c in motion["contacts"]}
+    scene, rig, action = _open(blend, motion, all_bones)
+    motion, window = support_window.select(motion, window, independent_keys=independent_keys)
+    first, last, contacts = motion["first"], motion["last"], motion["contacts"]
     contributors = set(masses) | {c["bone"] for c in contacts}
-    scene, rig, action = _open(blend, motion, contributors)
-    channels = _channels(action, first, last)
-    cuts, fixed, reason = schedule(motion, channels)
-    model, compiled, near = None, None, []
-    if reason is None:
-        try:
-            _model_domain(scene, rig, action, contacts)
-            if independent_keys:
-                import support_independent
-
-                raw = _chains(rig, contributors, motion, cuts, channels, independent_keys=True)
-                compiled = support_independent.validate(raw, motion, cuts, channels)
-                model = raw
-                near = list(compiled.near_key_times)
-                fixed = sorted(fixed + near)
-            else:
-                model = (_chains(rig, contributors, motion, cuts, channels) if rigid_chains
-                         else _roots(rig, contributors, cuts))
-        except ValueError as exc:
-            reason = str(exc)
-
+    channels = (_channels(action, first, last) if window is None
+                else _channels(action, -1_000_000, 1_000_000))
+    cuts, fixed, reason = schedule(motion, channels, window=window)
     measured = {}
 
     def sample_at(t):
@@ -264,18 +254,42 @@ def run(blend, motion_profile, report, times=None, *, rigid_chains=False, indepe
             measured[t] = row
         return measured[t]
 
+    # These are not timeline observations. Both loads derive the dates
+    # from the unmodified profile and read the original plants themselves.
+    earlier = () if window is None else window.starts
+    if window is not None:
+        window = window.bind([sample_at(t) for t in earlier])
+    model, compiled, near = None, None, []
+    if reason is None:
+        try:
+            _model_domain(scene, rig, action, contacts)
+            if independent_keys:
+                import support_independent
+
+                raw = _chains(rig, contributors, motion, cuts, channels, independent_keys=True, window=window)
+                compiled = support_independent.validate(raw, motion, cuts, channels, window=window)
+                model = raw
+                near = list(compiled.near_key_times)
+                fixed = sorted(fixed + near)
+            else:
+                model = (_chains(rig, contributors, motion, cuts, channels) if rigid_chains
+                         else _roots(rig, contributors, cuts))
+        except ValueError as exc:
+            reason = str(exc)
+
     adaptive = []
     if times is not None:
         requested, sources[times] = read_input(times)
-        _check_replay(requested, fixed, model)
+        _check_replay(requested, fixed, model, earlier=len(earlier))
     else:
         if compiled is not None:
-            _, adaptive = support_independent.sweep(motion, compiled, sample_at)
+            _, adaptive = support_independent.sweep(motion, compiled, sample_at, window=window)
         elif model is not None:
             _, adaptive = sweep(motion, model, cuts, sample_at, rigid_chains=rigid_chains)
         requested = sorted(set(fixed).union(adaptive))
     frames = [sample_at(t) for t in requested]
-    require(set(measured) == set(requested), "unexpected native probes")
+    require(set(measured) == set(requested).union(earlier) and len(measured) <= MAX_TIMES,
+            "unexpected native probes")
     schema = "ark.support-native-chains.v1" if rigid_chains else "ark.support-native.v1"
     receipt = dict(schema=schema, blend_sha256=sources[blend],
                    motion_profile_sha256=sources[motion_profile], blender=bpy.app.version_string,
@@ -284,6 +298,9 @@ def run(blend, motion_profile, report, times=None, *, rigid_chains=False, indepe
                    channels=channels, cuts=cuts, model_reason=reason, frames=frames, adaptive=adaptive)
     if independent_keys:
         receipt.update(schema="ark.support-native-independent.v1", near_key_times=near)
+    if window is not None:
+        receipt.update(schema="ark.support-native-window.v1", profile_range=list(window.source),
+                       anchor_rows=list(window.anchors))
     receipt["chains" if rigid_chains or independent_keys else "roots"] = model
     data = encode(receipt)
     require(all(p.is_file() and not p.is_symlink() and digest(p) == sha for p, sha in sources.items()),
@@ -296,11 +313,12 @@ if __name__ == "__main__":
     for flag in ("--blend", "--motion-profile", "--report"):
         parser.add_argument(flag, type=Path, required=True)
     parser.add_argument("--times", type=Path)
+    parser.add_argument("--window", type=int, nargs=2, metavar=("FIRST", "LAST"))
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--rigid-chains", action="store_true")
     modes.add_argument("--independent-keys", action="store_true")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
     rigid_chains = vars(args).pop("rigid_chains")
     independent_keys = vars(args).pop("independent_keys")
-    run(rigid_chains=rigid_chains, independent_keys=independent_keys,
+    run(rigid_chains=rigid_chains, independent_keys=independent_keys, window=vars(args).pop("window"),
         **{k: p.absolute() for k, p in vars(args).items() if p is not None})
